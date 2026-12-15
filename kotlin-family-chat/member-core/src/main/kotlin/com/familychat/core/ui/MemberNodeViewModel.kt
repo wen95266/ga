@@ -17,6 +17,7 @@ import com.familychat.core.call.CallSignalEvent
 import com.familychat.core.data.HearthNodeDatabase
 import com.familychat.core.data.SavedSession
 import com.familychat.core.data.SessionStore
+import com.familychat.core.media.VideoCompressor
 import com.familychat.core.network.ChatApiClient
 import com.familychat.core.network.UnauthorizedSessionException
 import com.familychat.core.security.AuthSecurity
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import javax.crypto.SecretKey
 
@@ -1708,8 +1710,8 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
         caption: String = ""
     ) {
         if (fileBytes.isEmpty()) return
-        if (fileBytes.size > 14 * 1024 * 1024) {
-            _uiState.update { it.copy(error = "文件超过 14MB 加密传输上限，请压缩后再分享") }
+        if (fileBytes.size.toLong() > HearthProtocol.MEDIA_MAX_RAW_BYTES) {
+            _uiState.update { it.copy(error = "文件超过 96MB 加密传输上限") }
             return
         }
         val state = _uiState.value
@@ -1719,7 +1721,8 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         val baseUrl = state.serverUrl.ifBlank { "http://127.0.0.1:${HearthProtocol.DEFAULT_PORT}" }
-        val safeMime = mimeType.ifBlank { "application/octet-stream" }.replace(';', '_').replace('|', '_')
+        val inferredMime = HearthProtocol.inferMediaMimeType(fileName, mimeType)
+        val safeMime = inferredMime.replace(';', '_').replace('|', '_')
         val safeName = fileName.ifBlank { "shared_file" }.replace(';', '_').replace('|', '_')
         viewModelScope.launch {
             val encBytes = withContext(Dispatchers.Default) { CryptoBox.encryptBytes(fileBytes, key) }
@@ -1745,6 +1748,127 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun sendSharedMediaUri(
+        uri: Uri,
+        fileName: String,
+        rawMimeType: String = "",
+        caption: String = ""
+    ) {
+        val state = _uiState.value
+        val room = state.activeRoom ?: state.rooms.firstOrNull() ?: return
+        val key = derivedKey ?: run {
+            _uiState.update { it.copy(error = "尚未建立家庭加密会话，请先登录") }
+            return
+        }
+        val baseUrl = state.serverUrl.ifBlank { "http://127.0.0.1:${HearthProtocol.DEFAULT_PORT}" }
+        val inferredMime = HearthProtocol.inferMediaMimeType(fileName, rawMimeType)
+        viewModelScope.launch {
+            val tmpDir = File(appContext.cacheDir, "hearth_tmp").apply { mkdirs() }
+            val safeExt = fileName.substringAfterLast('.', "").lowercase()
+                .replace(Regex("[^a-z0-9]"), "")
+                .ifBlank { "bin" }
+            val srcFile = File(tmpDir, "src_${UUID.randomUUID()}.$safeExt")
+            val compressedFile = File(tmpDir, "cmp_${UUID.randomUUID()}.mp4")
+            val encFile = File(tmpDir, "enc_${UUID.randomUUID()}.bin")
+            try {
+                if (HearthProtocol.isImageMedia(inferredMime, fileName)) {
+                    _uiState.update { it.copy(mediaTransferStatus = "正在压缩并加密图片...") }
+                    val jpegBytes = withContext(Dispatchers.IO) {
+                        VideoCompressor.compressImageToJpegBytes(appContext, uri).getOrThrow()
+                    }
+                    _uiState.update { it.copy(mediaTransferStatus = "正在上传加密图片...") }
+                    val encBytes = withContext(Dispatchers.Default) { CryptoBox.encryptBytes(jpegBytes, key) }
+                    val uploaded = apiClient.uploadEncryptedMedia(baseUrl, state.token, room.id, encBytes).getOrThrow()
+                    val ref = "${HearthProtocol.MEDIA_IMAGE_REF_PREFIX}${uploaded.mediaId};image/jpeg|${caption.trim()}"
+                    val encRef = withContext(Dispatchers.Default) { CryptoBox.encrypt(ref, key) }
+                    val sendRes = if (_uiState.value.wsConnected) {
+                        apiClient.sendEncryptedMessage(
+                            WsClientFrame.SendMessage(room.id, encRef.ciphertext, encRef.iv, UUID.randomUUID().toString())
+                        )
+                    } else {
+                        Result.failure(IllegalStateException("ws offline"))
+                    }
+                    if (sendRes.isFailure && !chatPrivacyDelegate.trySendViaP2pMesh(room, encRef.ciphertext, encRef.iv)) {
+                        _uiState.update { it.copy(error = "图片加密消息发送失败：连接已断开且无可用 P2P 节点") }
+                    }
+                    return@launch
+                }
+
+                _uiState.update { it.copy(mediaTransferStatus = "正在读取媒体文件...") }
+                val rawLen = withContext(Dispatchers.IO) {
+                    VideoCompressor.copyUriToTempFile(appContext, uri, srcFile).getOrThrow()
+                }
+                if (rawLen <= 0L) {
+                    _uiState.update { it.copy(error = "未能读取所选文件内容") }
+                    return@launch
+                }
+
+                var uploadFile = srcFile
+                var finalMime = inferredMime
+                var finalName = fileName.ifBlank { "shared_file" }
+
+                if (HearthProtocol.isVideoMedia(inferredMime, fileName)) {
+                    _uiState.update { it.copy(mediaTransferStatus = "正在准备智能压缩视频...") }
+                    val compRes = withContext(Dispatchers.IO) {
+                        VideoCompressor.compressVideoIfNeeded(
+                            inputFile = srcFile,
+                            outputFile = compressedFile,
+                            originalFileName = finalName,
+                            originalMimeType = inferredMime,
+                            targetMaxBytes = 14L * 1024L * 1024L,
+                            onProgress = { pct ->
+                                _uiState.update { it.copy(mediaTransferStatus = "正在压缩视频 $pct%...") }
+                            }
+                        )
+                    }
+                    compRes.onSuccess { res ->
+                        uploadFile = res.outputFile
+                        finalMime = res.mimeType
+                        finalName = res.fileName
+                    }.onFailure { err ->
+                        if (rawLen > HearthProtocol.MEDIA_MAX_RAW_BYTES) {
+                            throw err
+                        }
+                    }
+                }
+
+                val finalLen = uploadFile.length()
+                if (finalLen > HearthProtocol.MEDIA_MAX_RAW_BYTES) {
+                    _uiState.update { it.copy(error = "压缩后仍超过 96MB 传输上限，请剪短视频后再发送") }
+                    return@launch
+                }
+
+                val mbText = String.format("%.1f", finalLen / (1024.0 * 1024.0))
+                _uiState.update { it.copy(mediaTransferStatus = "正在加密上传 (${mbText}MB)...") }
+                withContext(Dispatchers.IO) {
+                    CryptoBox.encryptFile(uploadFile, encFile, key).getOrThrow()
+                }
+                val uploaded = apiClient.uploadEncryptedMediaFile(baseUrl, state.token, room.id, encFile).getOrThrow()
+                val safeMime = HearthProtocol.inferMediaMimeType(finalName, finalMime).replace(';', '_').replace('|', '_')
+                val safeName = finalName.ifBlank { "shared_file" }.replace(';', '_').replace('|', '_')
+                val ref = "${HearthProtocol.MEDIA_FILE_REF_PREFIX}${uploaded.mediaId};$safeMime;$finalLen;$safeName|${caption.trim()}"
+                val encRef = withContext(Dispatchers.Default) { CryptoBox.encrypt(ref, key) }
+                val sendRes = if (_uiState.value.wsConnected) {
+                    apiClient.sendEncryptedMessage(
+                        WsClientFrame.SendMessage(room.id, encRef.ciphertext, encRef.iv, UUID.randomUUID().toString())
+                    )
+                } else {
+                    Result.failure(IllegalStateException("ws offline"))
+                }
+                if (sendRes.isFailure && !chatPrivacyDelegate.trySendViaP2pMesh(room, encRef.ciphertext, encRef.iv)) {
+                    _uiState.update { it.copy(error = "文件分享消息发送失败：连接已断开且无可用 P2P 节点") }
+                }
+            } catch (err: Exception) {
+                _uiState.update { it.copy(error = err.message ?: "处理或发送媒体失败") }
+            } finally {
+                runCatching { srcFile.delete() }
+                runCatching { compressedFile.delete() }
+                runCatching { encFile.delete() }
+                _uiState.update { it.copy(mediaTransferStatus = null) }
+            }
+        }
+    }
+
     suspend fun loadDecryptedImageBitmap(roomId: String, mediaId: String): Bitmap? {
         if (!HearthProtocol.isValidUuid(mediaId)) return null
         imageBitmapCache.get(mediaId)?.let { return it }
@@ -1757,6 +1881,58 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
                 ?: legacyDerivedKey?.let { CryptoBox.decryptBytes(enc, it).getOrNull() }
                 ?: return@withContext null
             BitmapFactory.decodeByteArray(plain, 0, plain.size)?.also { imageBitmapCache.put(mediaId, it) }
+        }
+    }
+
+    suspend fun loadDecryptedMediaFile(roomId: String, mediaId: String, fileName: String): File? {
+        if (!HearthProtocol.isValidUuid(mediaId)) return null
+        val key = derivedKey ?: return null
+        val safeExt = fileName.substringAfterLast('.', "").lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
+            .ifBlank { "mp4" }
+        val playDir = File(appContext.cacheDir, "hearth_play").apply { mkdirs() }
+        val cachedFile = File(playDir, "$mediaId.$safeExt")
+        if (cachedFile.exists() && cachedFile.isFile && cachedFile.length() > 0L) {
+            return cachedFile
+        }
+        val state = _uiState.value
+        val baseUrl = state.serverUrl.ifBlank { "http://127.0.0.1:${HearthProtocol.DEFAULT_PORT}" }
+        val encTemp = File(playDir, "$mediaId.${UUID.randomUUID()}.enc")
+        val decTemp = File(playDir, "$mediaId.${UUID.randomUUID()}.dec")
+        return withContext(Dispatchers.IO) {
+            try {
+                apiClient.downloadEncryptedMediaToFile(baseUrl, state.token, roomId, mediaId, encTemp).getOrThrow()
+                val decRes = CryptoBox.decryptFile(encTemp, decTemp, key)
+                if (decRes.isFailure) {
+                    val legacy = legacyDerivedKey ?: return@withContext null
+                    runCatching { decTemp.delete() }
+                    CryptoBox.decryptFile(encTemp, decTemp, legacy).getOrThrow()
+                }
+                if (!decTemp.exists() || decTemp.length() <= 0L) return@withContext null
+                if (cachedFile.exists()) cachedFile.delete()
+                if (!decTemp.renameTo(cachedFile)) {
+                    decTemp.copyTo(cachedFile, overwrite = true)
+                    decTemp.delete()
+                }
+                cachedFile
+            } catch (_: Exception) {
+                runCatching { decTemp.delete() }
+                null
+            } finally {
+                runCatching { encTemp.delete() }
+            }
+        }
+    }
+
+    suspend fun loadDecryptedVideoThumbnail(roomId: String, mediaId: String, fileName: String): Bitmap? {
+        if (!HearthProtocol.isValidUuid(mediaId)) return null
+        val cacheKey = "vthumb:$mediaId"
+        imageBitmapCache.get(cacheKey)?.let { return it }
+        val videoFile = loadDecryptedMediaFile(roomId, mediaId, fileName) ?: return null
+        return withContext(Dispatchers.IO) {
+            VideoCompressor.extractVideoThumbnail(videoFile, 480)?.also { bmp ->
+                imageBitmapCache.put(cacheKey, bmp)
+            }
         }
     }
 

@@ -52,6 +52,7 @@ data class MemberNodeUiState(
     val p2pPeerCount: Int = 0,
     val p2pPendingCount: Int = 0,
     val loading: Boolean = false,
+    val mediaTransferStatus: String? = null,
     val error: String? = null,
     val notice: String? = null,
     val activeAccountKey: String = "",

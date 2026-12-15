@@ -12,13 +12,20 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,10 +40,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.InsertDriveFile
@@ -78,10 +87,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import com.familychat.shared.HearthProtocol
 import kotlinx.coroutines.Dispatchers
@@ -366,28 +380,9 @@ internal fun ChatWorkspacePane(
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             runCatching {
-                val (fileName, reportedSize) = queryDisplayNameAndSize(context, uri)
-                if (reportedSize > 14L * 1024L * 1024L) {
-                    viewModel.reportUiError("文件超过 14MB 加密传输上限，请压缩后再分享")
-                    return@runCatching
-                }
-                val mimeType = context.contentResolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
-                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    stream.readBytes()
-                }
-                if (bytes == null || bytes.isEmpty()) {
-                    viewModel.reportUiError("未能读取所选文件内容")
-                    return@runCatching
-                }
-                if (bytes.size > 14 * 1024 * 1024) {
-                    viewModel.reportUiError("文件超过 14MB 加密传输上限，请压缩后再分享")
-                    return@runCatching
-                }
-                if (mimeType.startsWith("image/")) {
-                    viewModel.sendImageMessage(bytes, mimeType)
-                } else {
-                    viewModel.sendMediaFileMessage(bytes, mimeType, fileName)
-                }
+                val (fileName, _) = queryDisplayNameAndSize(context, uri)
+                val mimeType = context.contentResolver.getType(uri).orEmpty()
+                viewModel.sendSharedMediaUri(uri, fileName, mimeType)
             }.onFailure { err ->
                 viewModel.reportUiError(err.message ?: "读取分享文件失败")
             }
@@ -514,6 +509,31 @@ internal fun ChatWorkspacePane(
         Surface(color = Color.White) {
             Column {
                 HorizontalDivider(color = Hairline)
+                uiState.mediaTransferStatus?.let { statusMsg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFE3F3F0))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = BrandTeal
+                        )
+                        Text(
+                            text = statusMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandTeal,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    HorizontalDivider(color = Hairline)
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -654,18 +674,41 @@ private fun MessageBubbleRow(
     viewModel: MemberNodeViewModel
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var decodedBmp by remember(msg.id) { mutableStateOf<Bitmap?>(null) }
+    var videoThumb by remember(msg.id) { mutableStateOf<Bitmap?>(null) }
+    var videoLoading by remember(msg.id) { mutableStateOf(false) }
+    var playingVideoFile by remember(msg.id) { mutableStateOf<File?>(null) }
     var voicePlaying by remember { mutableStateOf(false) }
 
     val isImageRef = msg.text.startsWith(HearthProtocol.MEDIA_IMAGE_REF_PREFIX)
     val isVoiceRef = msg.text.startsWith(HearthProtocol.MEDIA_VOICE_REF_PREFIX)
     val fileRef = remember(msg.id, msg.text) { HearthProtocol.parseMediaFileRef(msg.text) }
+    val isVideoFile = fileRef != null && HearthProtocol.isVideoMedia(fileRef.mimeType, fileRef.fileName)
+    val isAudioFile = fileRef != null && HearthProtocol.isAudioMedia(fileRef.mimeType, fileRef.fileName)
     var fileSaving by remember(msg.id) { mutableStateOf(false) }
 
     LaunchedEffect(msg.id, msg.text) {
         if (isImageRef) {
             val mediaId = msg.text.removePrefix(HearthProtocol.MEDIA_IMAGE_REF_PREFIX).substringBefore(';').substringBefore('|').trim()
             decodedBmp = viewModel.loadDecryptedImageBitmap(roomId, mediaId)
+        } else if (isVideoFile && fileRef != null) {
+            videoThumb = viewModel.loadDecryptedVideoThumbnail(roomId, fileRef.mediaId, fileRef.fileName)
+        }
+    }
+
+    val openVideoPlayer: () -> Unit = {
+        if (fileRef != null && !videoLoading) {
+            videoLoading = true
+            scope.launch {
+                val f = viewModel.loadDecryptedMediaFile(roomId, fileRef.mediaId, fileRef.fileName)
+                videoLoading = false
+                if (f != null && f.exists() && f.length() > 0L) {
+                    playingVideoFile = f
+                } else {
+                    viewModel.reportUiError("视频解密加载失败或已被清理")
+                }
+            }
         }
     }
 
@@ -711,7 +754,6 @@ private fun MessageBubbleRow(
                         val rest = msg.text.removePrefix(HearthProtocol.MEDIA_VOICE_REF_PREFIX)
                         val mediaId = rest.substringBefore(':').trim()
                         val secs = rest.substringAfter(':', "3").toIntOrNull() ?: 3
-                        val scope = rememberCoroutineScope()
                         OutlinedButton(
                             onClick = {
                                 voicePlaying = true
@@ -731,10 +773,72 @@ private fun MessageBubbleRow(
                         }
                     }
                     fileRef != null -> {
-                        val scope = rememberCoroutineScope()
+                        if (isVideoFile) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(165.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF0F172A))
+                                    .clickable { openVideoPlayer() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (videoThumb != null) {
+                                    Image(
+                                        bitmap = videoThumb!!.asImageBitmap(),
+                                        contentDescription = "视频预览",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.28f))
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (videoLoading) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(22.dp),
+                                                color = Color.White,
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Default.PlayArrow,
+                                                contentDescription = "播放视频",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(30.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color.Black.copy(alpha = 0.62f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (videoLoading) "正在解密视频..." else "点击播放 · ${formatFileSizeLabel(fileRef.sizeBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+
                         val fileIcon = when {
-                            fileRef.mimeType.startsWith("video/") -> Icons.Default.Videocam
-                            fileRef.mimeType.startsWith("audio/") -> Icons.Default.MusicNote
+                            isVideoFile -> Icons.Default.Videocam
+                            isAudioFile -> Icons.Default.MusicNote
                             else -> Icons.Default.InsertDriveFile
                         }
                         Row(
@@ -769,15 +873,27 @@ private fun MessageBubbleRow(
                             Text(fileRef.caption, style = MaterialTheme.typography.bodyMedium)
                         }
                         Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (fileRef.mimeType.startsWith("audio/")) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isVideoFile) {
+                                OutlinedButton(
+                                    enabled = !videoLoading,
+                                    onClick = openVideoPlayer
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (videoLoading) "加载中..." else "播放视频")
+                                }
+                            } else if (isAudioFile) {
                                 OutlinedButton(
                                     onClick = {
                                         voicePlaying = true
                                         scope.launch {
-                                            val bytes = viewModel.loadDecryptedFileBytes(roomId, fileRef.mediaId)
-                                            if (bytes != null) {
-                                                playAudioBytes(context, bytes) { voicePlaying = false }
+                                            val audioFile = viewModel.loadDecryptedMediaFile(roomId, fileRef.mediaId, fileRef.fileName)
+                                            if (audioFile != null) {
+                                                playAudioFile(context, audioFile) { voicePlaying = false }
                                             } else {
                                                 voicePlaying = false
                                                 viewModel.reportUiError("音频解密下载失败")
@@ -796,18 +912,18 @@ private fun MessageBubbleRow(
                                     onClick = {
                                         fileSaving = true
                                         scope.launch {
-                                            val bytes = viewModel.loadDecryptedFileBytes(roomId, fileRef.mediaId)
-                                            if (bytes == null) {
+                                            val decFile = viewModel.loadDecryptedMediaFile(roomId, fileRef.mediaId, fileRef.fileName)
+                                            if (decFile == null) {
                                                 fileSaving = false
                                                 viewModel.reportUiError("文件解密下载失败")
                                                 return@launch
                                             }
                                             val saved = withContext(Dispatchers.IO) {
-                                                saveDecryptedMediaToDownloads(
+                                                saveDecryptedFileToDownloads(
                                                     context = context,
                                                     fileName = fileRef.fileName,
                                                     mimeType = fileRef.mimeType,
-                                                    bytes = bytes
+                                                    sourceFile = decFile
                                                 )
                                             }
                                             fileSaving = false
@@ -821,11 +937,11 @@ private fun MessageBubbleRow(
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (fileSaving) "保存中..." else "保存文件")
+                                    Text(if (fileSaving) "保存中..." else "保存")
                                 }
                             } else {
                                 Text(
-                                    text = "分布式防泄密：禁止下载保存",
+                                    text = "分布式防泄密：禁止下载",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MutedInk
                                 )
@@ -835,6 +951,110 @@ private fun MessageBubbleRow(
                     else -> {
                         Text(text = msg.text, style = MaterialTheme.typography.bodyMedium)
                     }
+                }
+            }
+        }
+    }
+
+    val activeVideoFile = playingVideoFile
+    if (activeVideoFile != null && fileRef != null) {
+        VideoPlayerDialog(
+            file = activeVideoFile,
+            title = fileRef.fileName,
+            preventScreenshots = !allowMediaDownload,
+            onDismiss = { playingVideoFile = null },
+            onError = { errText ->
+                playingVideoFile = null
+                viewModel.reportUiError(errText)
+            }
+        )
+    }
+}
+
+@Composable
+private fun VideoPlayerDialog(
+    file: File,
+    title: String,
+    preventScreenshots: Boolean,
+    onDismiss: () -> Unit,
+    onError: (String) -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val dialogView = LocalView.current
+        DisposableEffect(preventScreenshots) {
+            val window = (dialogView.parent as? DialogWindowProvider)?.window
+            if (window != null && preventScreenshots) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            onDispose { }
+        }
+        Surface(
+            color = Color.Black,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0F172A))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "关闭视频播放", tint = Color.White)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            val container = FrameLayout(ctx)
+                            val videoView = VideoView(ctx).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    Gravity.CENTER
+                                )
+                                val controller = MediaController(ctx)
+                                controller.setAnchorView(this)
+                                setMediaController(controller)
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = false
+                                    start()
+                                }
+                                setOnErrorListener { _, what, extra ->
+                                    onError("视频无法解码播放 (code=$what/$extra)，建议使用常见 MP4/H.264 格式")
+                                    true
+                                }
+                                setVideoPath(file.absolutePath)
+                            }
+                            container.addView(videoView)
+                            container
+                        },
+                        onRelease = { container ->
+                            val vv = container.getChildAt(0) as? VideoView
+                            runCatching { vv?.stopPlayback() }
+                        }
+                    )
                 }
             }
         }
@@ -866,32 +1086,60 @@ private fun formatFileSizeLabel(bytes: Long): String = when {
     else -> "${(bytes / (1024.0 * 1024.0)).let { "%.2f".format(it) }} MB"
 }
 
-private fun saveDecryptedMediaToDownloads(
+private fun saveDecryptedFileToDownloads(
     context: Context,
     fileName: String,
     mimeType: String,
-    bytes: ByteArray
+    sourceFile: File
 ): Result<String> = runCatching {
     val cleanName = fileName.ifBlank { "hearth_shared_${System.currentTimeMillis()}" }
         .replace(Regex("[\\\\/:*?\"<>|]"), "_")
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, cleanName)
-            put(MediaStore.Downloads.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
+            put(MediaStore.Downloads.MIME_TYPE, HearthProtocol.inferMediaMimeType(cleanName, mimeType))
             put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/HearthChat")
         }
         val resolver = context.contentResolver
         val outUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: error("无法创建下载目录文件")
-        resolver.openOutputStream(outUri)?.use { it.write(bytes) } ?: error("写入下载目录失败")
+        resolver.openOutputStream(outUri)?.use { out ->
+            sourceFile.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+        } ?: error("写入下载目录失败")
         "Downloads/HearthChat/$cleanName"
     } else {
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "HearthChat").apply {
             mkdirs()
         }
         val target = File(dir, cleanName)
-        target.writeBytes(bytes)
+        sourceFile.copyTo(target, overwrite = true)
         target.absolutePath
+    }
+}
+
+internal fun playAudioFile(context: Context, file: File, onDone: () -> Unit) {
+    val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+    var player: MediaPlayer? = null
+    val cleanupAndNotify: () -> Unit = {
+        runCatching { player?.release() }
+        player = null
+        if (finished.compareAndSet(false, true)) {
+            onDone()
+        }
+    }
+    runCatching {
+        val mp = MediaPlayer()
+        player = mp
+        mp.setDataSource(file.absolutePath)
+        mp.setOnCompletionListener { cleanupAndNotify() }
+        mp.setOnErrorListener { _, _, _ ->
+            cleanupAndNotify()
+            true
+        }
+        mp.prepare()
+        mp.start()
+    }.onFailure {
+        cleanupAndNotify()
     }
 }
 

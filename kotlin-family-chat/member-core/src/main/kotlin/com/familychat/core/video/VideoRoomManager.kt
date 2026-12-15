@@ -54,7 +54,6 @@ class VideoRoomManager {
             }
         }
         val cleanType = if (mediaType == "audio") "audio" else "video"
-        val existing = participants[memberId]
         participants[memberId] = VideoRoomParticipantDto(
             memberId = memberId,
             displayName = displayName,
@@ -62,7 +61,7 @@ class VideoRoomManager {
             mediaType = cleanType,
             micMuted = micMuted,
             camOff = if (cleanType == "audio") true else camOff,
-            joinedAt = existing?.joinedAt ?: now
+            joinedAt = now
         )
         return Result.success(publishSnapshot())
     }

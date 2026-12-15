@@ -1,6 +1,8 @@
 package com.familychat.core.call
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioManager
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -66,11 +69,13 @@ fun WebRtcCallOverlay(
     onSendIce: (String, String, String) -> Unit,
     onSendMediaFrame: (String, String, String, String) -> Unit = { _, _, _, _ -> }
 ) {
+    val context = LocalContext.current
     var micMuted by remember(call.callId) { mutableStateOf(false) }
     var camOff by remember(call.callId) { mutableStateOf(call.mediaType == "audio") }
     var webViewRef by remember(call.callId) { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember(call.callId) { mutableStateOf(false) }
     var stagePrepared by remember(call.callId) { mutableStateOf(false) }
+    var stageNotified by remember(call.callId) { mutableStateOf(false) }
     var callerOfferStarted by remember(call.callId) { mutableStateOf(false) }
     var callStatusText by remember(call.callId) { mutableStateOf<String?>(null) }
     var mediaError by remember(call.callId) { mutableStateOf<String?>(null) }
@@ -104,7 +109,7 @@ fun WebRtcCallOverlay(
         flushPendingJs(wv)
     }
 
-    LaunchedEffect(call.callId, call.accepted) {
+    LaunchedEffect(call.callId, call.accepted, pageLoaded) {
         if (call.accepted) {
             if (!stagePrepared) {
                 stagePrepared = true
@@ -115,8 +120,11 @@ fun WebRtcCallOverlay(
                     dispatchJs("window.hearthNotifyCalleeReady($mediaQuoted);")
                 }
             }
-            yield()
-            onCallStageReady(call.callId)
+            if (pageLoaded && !stageNotified) {
+                stageNotified = true
+                yield()
+                onCallStageReady(call.callId)
+            }
         }
     }
 
@@ -150,6 +158,29 @@ fun WebRtcCallOverlay(
                 }
                 is CallSignalEvent.RemoteHangup -> if (evt.callId == call.callId) {
                     dispatchJs("window.hearthCloseCall();")
+                }
+            }
+        }
+    }
+
+    DisposableEffect(call.callId, call.accepted) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val prevMode = am?.mode ?: AudioManager.MODE_NORMAL
+        @Suppress("DEPRECATION")
+        val prevSpeaker = am?.isSpeakerphoneOn ?: false
+        if (call.accepted && am != null) {
+            runCatching {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = (call.mediaType == "video")
+            }
+        }
+        onDispose {
+            if (call.accepted && am != null) {
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = prevSpeaker
+                    am.mode = prevMode
                 }
             }
         }

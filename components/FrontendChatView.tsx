@@ -429,9 +429,42 @@ function parseImagePayload(
   return { mimeType, base64Data, caption };
 }
 
+function inferWebMimeType(fileName: string, reportedMime?: string): string {
+  const clean = (reportedMime ?? '').split(';')[0].trim().toLowerCase();
+  if (clean && clean !== 'application/octet-stream' && clean !== 'binary/octet-stream') {
+    return clean;
+  }
+  const ext = (fileName.split('.').pop() ?? '').toLowerCase();
+  const map: Record<string, string> = {
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    '3gp': 'video/3gpp',
+    '3gpp': 'video/3gpp',
+    mkv: 'video/x-matroska',
+    avi: 'video/x-msvideo',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    heic: 'image/heic',
+    heif: 'image/heif',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    mp3: 'audio/mpeg',
+    ogg: 'audio/ogg',
+    wav: 'audio/wav',
+    flac: 'audio/flac',
+    pdf: 'application/pdf',
+  };
+  return map[ext] || clean || 'application/octet-stream';
+}
+
 function parseFilePayload(
   plaintext: string
-): { mimeType: string; sizeBytes: number; fileName: string; base64Data: string; caption: string } | null {
+): { mimeType: string; sizeBytes: number; fileName: string; mediaSrc: string; isObjectUrl: boolean; caption: string } | null {
   if (!plaintext.startsWith(FILE_MSG_PREFIX)) return null;
   const rest = plaintext.slice(FILE_MSG_PREFIX.length);
   const pipeIdx = rest.indexOf('|');
@@ -439,11 +472,17 @@ function parseFilePayload(
   const caption = pipeIdx >= 0 ? rest.slice(pipeIdx + 1).trim() : '';
   const parts = header.split(';');
   if (parts.length < 4) return null;
-  const mimeType = parts[0] || 'application/octet-stream';
-  const sizeBytes = Math.max(0, Number.parseInt(parts[1] || '0', 10) || 0);
   const fileName = parts[2] || 'shared_file';
-  const base64Data = parts.slice(3).join(';').trim();
-  return { mimeType, sizeBytes, fileName, base64Data, caption };
+  const mimeType = inferWebMimeType(fileName, parts[0]);
+  const sizeBytes = Math.max(0, Number.parseInt(parts[1] || '0', 10) || 0);
+  const rawPayload = parts.slice(3).join(';').trim();
+  const isObjectUrl = rawPayload.startsWith('blob:') || rawPayload.startsWith('http://') || rawPayload.startsWith('https://');
+  const mediaSrc = !rawPayload
+    ? ''
+    : isObjectUrl
+      ? rawPayload
+      : `data:${mimeType};base64,${rawPayload}`;
+  return { mimeType, sizeBytes, fileName, mediaSrc, isObjectUrl, caption };
 }
 
 function formatFileSize(bytes: number): string {
@@ -741,12 +780,130 @@ async function readFileAsBase64(file: File): Promise<{ mimeType: string; fileNam
     reader.readAsDataURL(file);
   });
   const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+  const fileName = file.name || 'shared_file';
   return {
-    mimeType: file.type || 'application/octet-stream',
-    fileName: file.name || 'shared_file',
+    mimeType: inferWebMimeType(fileName, file.type),
+    fileName,
     sizeBytes: file.size,
     base64,
   };
+}
+
+async function compressVideoForPreview(
+  file: File,
+  onStatus: (msg: string) => void
+): Promise<{ blob: Blob; mimeType: string; fileName: string; compressed: boolean }> {
+  const origMime = inferWebMimeType(file.name, file.type);
+  const origName = file.name || 'video.mp4';
+  if (file.size <= 12 * 1024 * 1024 && (origMime === 'video/mp4' || origMime === 'video/webm')) {
+    return { blob: file, mimeType: origMime, fileName: origName, compressed: false };
+  }
+  if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) {
+    return { blob: file, mimeType: origMime, fileName: origName, compressed: false };
+  }
+  const preferredMime = ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'].find((m) => {
+    try {
+      return MediaRecorder.isTypeSupported(m);
+    } catch {
+      return false;
+    }
+  });
+  if (!preferredMime) {
+    return { blob: file, mimeType: origMime, fileName: origName, compressed: false };
+  }
+  const objUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = objUrl;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve();
+      video.onerror = () => reject(new Error('load failed'));
+      setTimeout(() => reject(new Error('timeout')), 8000);
+    });
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 15;
+    if (dur > 90) {
+      return { blob: file, mimeType: origMime, fileName: origName, compressed: false };
+    }
+    const maxEdge = 720;
+    const scale = Math.min(
+      maxEdge / Math.max(video.videoWidth || 720, 1),
+      maxEdge / Math.max(video.videoHeight || 720, 1),
+      1
+    );
+    const width = Math.max(2, Math.round(((video.videoWidth || 640) * scale) / 2) * 2);
+    const height = Math.max(2, Math.round(((video.videoHeight || 480) * scale) / 2) * 2);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { blob: file, mimeType: origMime, fileName: origName, compressed: false };
+    }
+    const stream = canvas.captureStream(24);
+    const videoWithCapture = video as HTMLVideoElement & {
+      captureStream?: () => MediaStream;
+      mozCaptureStream?: () => MediaStream;
+    };
+    try {
+      const cap = videoWithCapture.captureStream?.() ?? videoWithCapture.mozCaptureStream?.();
+      cap?.getAudioTracks().forEach((t) => stream.addTrack(t));
+    } catch {
+      // Audio track passthrough optional in preview compression
+    }
+    const targetBps = Math.min(1100000, Math.max(380000, Math.floor((11 * 1024 * 1024 * 8) / Math.max(dur, 1))));
+    const chunks: Blob[] = [];
+    const rec = new MediaRecorder(stream, { mimeType: preferredMime, videoBitsPerSecond: targetBps });
+    rec.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunks.push(ev.data);
+    };
+    const stopped = new Promise<void>((resolve) => {
+      rec.onstop = () => resolve();
+    });
+    rec.start(400);
+    await video.play();
+    let rafId = 0;
+    const drawFrame = () => {
+      if (video.paused || video.ended) return;
+      ctx.drawImage(video, 0, 0, width, height);
+      rafId = requestAnimationFrame(drawFrame);
+    };
+    rafId = requestAnimationFrame(drawFrame);
+    await new Promise<void>((resolve) => {
+      const timer = setInterval(() => {
+        if (dur > 0) {
+          const pct = Math.min(99, Math.round((video.currentTime / dur) * 100));
+          onStatus(`正在智能压缩视频 ${pct}%...`);
+        }
+      }, 300);
+      video.onended = () => {
+        clearInterval(timer);
+        resolve();
+      };
+    });
+    cancelAnimationFrame(rafId);
+    rec.stop();
+    await stopped;
+    const outMime = preferredMime.includes('mp4') ? 'video/mp4' : 'video/webm';
+    const outBlob = new Blob(chunks, { type: outMime });
+    if (outBlob.size > 0 && outBlob.size < file.size) {
+      const base = origName.replace(/\.[^.]+$/, '');
+      const ext = outMime === 'video/mp4' ? '.mp4' : '.webm';
+      return { blob: outBlob, mimeType: outMime, fileName: `${base}${ext}`, compressed: true };
+    }
+  } catch {
+    // Fall back safely to original video file when browser transcode isn't supported
+  } finally {
+    try {
+      video.pause();
+    } catch {
+      // Ignore cleanup race
+    }
+    URL.revokeObjectURL(objUrl);
+  }
+  return { blob: file, mimeType: origMime, fileName: origName, compressed: false };
 }
 
 export default function FrontendChatView({
@@ -858,8 +1015,10 @@ export default function FrontendChatView({
     mimeType: string;
     fileName: string;
     sizeBytes: number;
-    base64: string;
+    payloadValue: string;
+    previewUrl: string;
   } | null>(null);
+  const [mediaCompressStatus, setMediaCompressStatus] = useState<string | null>(null);
   const [previewImageSrc, setPreviewImageSrc] = useState<string | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -3547,20 +3706,24 @@ export default function FrontendChatView({
                                       : 'bg-white text-[#111827] border border-[#E1E5E0] rounded-2xl rounded-bl-sm'
                                 }`}
                               >
-                                {sharedFile.mimeType.startsWith('video/') && sharedFile.base64Data && (
+                                {sharedFile.mimeType.startsWith('video/') && sharedFile.mediaSrc && (
                                   <video
                                     controls
                                     playsInline
+                                    preload="metadata"
                                     controlsList={
                                       !activeRoom?.isPrivate || activeRoom.id.startsWith('dm:')
                                         ? 'nodownload'
                                         : undefined
                                     }
-                                    src={`data:${sharedFile.mimeType};base64,${sharedFile.base64Data}`}
+                                    src={sharedFile.mediaSrc}
+                                    onError={() =>
+                                      showTempVoiceHint('当前浏览器暂不支持此视频编码，建议转为 MP4(H.264) 播放')
+                                    }
                                     className="max-w-[260px] max-h-[200px] rounded-xl bg-black"
                                   />
                                 )}
-                                {sharedFile.mimeType.startsWith('audio/') && sharedFile.base64Data && (
+                                {sharedFile.mimeType.startsWith('audio/') && sharedFile.mediaSrc && (
                                   <audio
                                     controls
                                     controlsList={
@@ -3568,7 +3731,7 @@ export default function FrontendChatView({
                                         ? 'nodownload'
                                         : undefined
                                     }
-                                    src={`data:${sharedFile.mimeType};base64,${sharedFile.base64Data}`}
+                                    src={sharedFile.mediaSrc}
                                     className="max-w-[240px]"
                                   />
                                 )}
@@ -3592,10 +3755,10 @@ export default function FrontendChatView({
                                       {formatFileSize(sharedFile.sizeBytes)} · {sharedFile.mimeType}
                                     </div>
                                   </div>
-                                  {sharedFile.base64Data &&
+                                  {sharedFile.mediaSrc &&
                                     (activeRoom?.isPrivate && !activeRoom.id.startsWith('dm:') ? (
                                       <a
-                                        href={`data:${sharedFile.mimeType};base64,${sharedFile.base64Data}`}
+                                        href={sharedFile.mediaSrc}
                                         download={sharedFile.fileName}
                                         className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 ${
                                           isMine
@@ -3710,12 +3873,18 @@ export default function FrontendChatView({
                 </div>
               )}
 
+              {mediaCompressStatus && (
+                <div className="bg-[#E3F3F0] border-t border-[#A7F3D0] text-[#0F6E63] text-xs font-semibold py-1.5 px-4 shrink-0">
+                  {mediaCompressStatus}
+                </div>
+              )}
+
               {pendingAttachment && (
                 <div className="bg-white border-t border-[#E1E5E0] px-4 py-2 flex items-center gap-3 shrink-0">
                   {pendingAttachment.kind === 'image' ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={`data:${pendingAttachment.mimeType};base64,${pendingAttachment.base64}`}
+                      src={pendingAttachment.previewUrl}
                       alt="待发送图片"
                       className="w-11 h-11 rounded-lg object-cover border border-[#E1E5E0]"
                     />
@@ -3792,12 +3961,12 @@ export default function FrontendChatView({
                   if (!pendingAttachment && !trimmed) return;
                   if (pendingAttachment) {
                     if (pendingAttachment.kind === 'image') {
-                      const payload = `${IMAGE_MSG_PREFIX}${pendingAttachment.mimeType};${pendingAttachment.base64}|${trimmed}`;
+                      const payload = `${IMAGE_MSG_PREFIX}${pendingAttachment.mimeType};${pendingAttachment.payloadValue}|${trimmed}`;
                       onSendMessage(activeRoom.id, payload, activePassphrase);
                     } else {
                       const safeMime = pendingAttachment.mimeType.replace(/[;|]/g, '_');
                       const safeName = pendingAttachment.fileName.replace(/[;|]/g, '_');
-                      const payload = `${FILE_MSG_PREFIX}${safeMime};${pendingAttachment.sizeBytes};${safeName};${pendingAttachment.base64}|${trimmed}`;
+                      const payload = `${FILE_MSG_PREFIX}${safeMime};${pendingAttachment.sizeBytes};${safeName};${pendingAttachment.payloadValue}|${trimmed}`;
                       onSendMessage(activeRoom.id, payload, activePassphrase);
                     }
                     setPendingAttachment(null);
@@ -3812,40 +3981,93 @@ export default function FrontendChatView({
                 <input
                   ref={mediaInputRef}
                   type="file"
-                  accept="*/*"
+                  accept="image/*,video/*,audio/*,*/*"
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     e.target.value = '';
                     if (!file) return;
-                    if (file.size > 8 * 1024 * 1024) {
-                      showTempVoiceHint('浏览器演示单文件上限 8MB，请压缩后再分享');
-                      return;
-                    }
+                    const inferredMime = inferWebMimeType(file.name, file.type);
                     try {
-                      if (file.type.startsWith('image/')) {
+                      if (inferredMime.startsWith('image/')) {
+                        setMediaCompressStatus('正在压缩图片...');
                         const compressed = await compressImageToJpegBase64(file);
                         setPendingAttachment({
                           kind: 'image',
                           mimeType: compressed.mimeType,
                           fileName: file.name || 'image.jpg',
                           sizeBytes: file.size,
-                          base64: compressed.base64,
+                          payloadValue: compressed.base64,
+                          previewUrl: `data:${compressed.mimeType};base64,${compressed.base64}`,
                         });
+                      } else if (inferredMime.startsWith('video/')) {
+                        setMediaCompressStatus('正在检查并压缩视频...');
+                        const comp = await compressVideoForPreview(file, setMediaCompressStatus);
+                        if (comp.blob.size > 64 * 1024 * 1024) {
+                          showTempVoiceHint('视频压缩后仍超过 64MB 预览上限，请裁剪后发送');
+                          return;
+                        }
+                        if (comp.blob.size <= 3 * 1024 * 1024) {
+                          const raw = await readFileAsBase64(
+                            comp.blob instanceof File
+                              ? comp.blob
+                              : new File([comp.blob], comp.fileName, { type: comp.mimeType })
+                          );
+                          setPendingAttachment({
+                            kind: 'video',
+                            mimeType: comp.mimeType,
+                            fileName: comp.fileName,
+                            sizeBytes: comp.blob.size,
+                            payloadValue: raw.base64,
+                            previewUrl: `data:${comp.mimeType};base64,${raw.base64}`,
+                          });
+                        } else {
+                          const objUrl = URL.createObjectURL(comp.blob);
+                          setPendingAttachment({
+                            kind: 'video',
+                            mimeType: comp.mimeType,
+                            fileName: comp.fileName,
+                            sizeBytes: comp.blob.size,
+                            payloadValue: objUrl,
+                            previewUrl: objUrl,
+                          });
+                        }
+                        if (comp.compressed) {
+                          showTempVoiceHint(`视频已压缩至 ${formatFileSize(comp.blob.size)}，可点击发送`);
+                        }
                       } else {
-                        const raw = await readFileAsBase64(file);
-                        const kind: 'video' | 'audio' | 'file' = raw.mimeType.startsWith('video/')
-                          ? 'video'
-                          : raw.mimeType.startsWith('audio/')
-                            ? 'audio'
-                            : 'file';
-                        setPendingAttachment({
-                          kind,
-                          ...raw,
-                        });
+                        if (file.size > 64 * 1024 * 1024) {
+                          showTempVoiceHint('浏览器预览单文件上限 64MB');
+                          return;
+                        }
+                        if (file.size <= 3 * 1024 * 1024) {
+                          const raw = await readFileAsBase64(file);
+                          const kind: 'audio' | 'file' = raw.mimeType.startsWith('audio/') ? 'audio' : 'file';
+                          setPendingAttachment({
+                            kind,
+                            mimeType: raw.mimeType,
+                            fileName: raw.fileName,
+                            sizeBytes: raw.sizeBytes,
+                            payloadValue: raw.base64,
+                            previewUrl: `data:${raw.mimeType};base64,${raw.base64}`,
+                          });
+                        } else {
+                          const kind: 'audio' | 'file' = inferredMime.startsWith('audio/') ? 'audio' : 'file';
+                          const objUrl = URL.createObjectURL(file);
+                          setPendingAttachment({
+                            kind,
+                            mimeType: inferredMime,
+                            fileName: file.name || 'shared_file',
+                            sizeBytes: file.size,
+                            payloadValue: objUrl,
+                            previewUrl: objUrl,
+                          });
+                        }
                       }
                     } catch {
                       showTempVoiceHint('读取分享文件失败，请重试');
+                    } finally {
+                      setMediaCompressStatus(null);
                     }
                   }}
                 />

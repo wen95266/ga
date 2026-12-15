@@ -122,7 +122,52 @@ object HearthProtocol {
     const val MEDIA_IMAGE_REF_PREFIX = "__HEARTH_MEDIA_IMAGE__:"
     const val MEDIA_VOICE_REF_PREFIX = "__HEARTH_MEDIA_VOICE__:"
     const val MEDIA_FILE_REF_PREFIX = "__HEARTH_MEDIA_FILE__:"
-    const val MEDIA_MAX_ENCRYPTED_BYTES = 16 * 1024 * 1024
+    const val MEDIA_COMPRESS_THRESHOLD_BYTES = 12L * 1024L * 1024L
+    const val MEDIA_MAX_RAW_BYTES = 96L * 1024L * 1024L
+    const val MEDIA_MAX_ENCRYPTED_BYTES = 100 * 1024 * 1024
+
+    fun inferMediaMimeType(fileName: String, reportedMime: String = ""): String {
+        val cleanMime = reportedMime.trim().lowercase()
+        if (cleanMime.isNotBlank() && cleanMime != "application/octet-stream" && cleanMime != "*/*") {
+            return cleanMime
+        }
+        val ext = fileName.trim().substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "mp4", "m4v" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "3gp", "3gpp" -> "video/3gpp"
+            "mkv" -> "video/x-matroska"
+            "avi" -> "video/x-msvideo"
+            "m4a" -> "audio/mp4"
+            "mp3" -> "audio/mpeg"
+            "aac" -> "audio/aac"
+            "wav" -> "audio/wav"
+            "ogg", "oga" -> "audio/ogg"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic", "heif" -> "image/heic"
+            "pdf" -> "application/pdf"
+            else -> "application/octet-stream"
+        }
+    }
+
+    fun isVideoMedia(mimeType: String, fileName: String = ""): Boolean {
+        val inferred = inferMediaMimeType(fileName, mimeType)
+        return inferred.startsWith("video/")
+    }
+
+    fun isAudioMedia(mimeType: String, fileName: String = ""): Boolean {
+        val inferred = inferMediaMimeType(fileName, mimeType)
+        return inferred.startsWith("audio/")
+    }
+
+    fun isImageMedia(mimeType: String, fileName: String = ""): Boolean {
+        val inferred = inferMediaMimeType(fileName, mimeType)
+        return inferred.startsWith("image/")
+    }
 
     fun parseMediaFileRef(plaintext: String): MediaFileRef? {
         if (!plaintext.startsWith(MEDIA_FILE_REF_PREFIX)) return null
@@ -133,9 +178,10 @@ object HearthProtocol {
         val parts = header.split(';', limit = 4)
         val mediaId = parts.getOrNull(0)?.trim().orEmpty()
         if (mediaId.isBlank()) return null
-        val mimeType = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "application/octet-stream" }
-        val sizeBytes = parts.getOrNull(2)?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
         val fileName = parts.getOrNull(3)?.trim().orEmpty().ifBlank { "shared_file" }
+        val rawMime = parts.getOrNull(1)?.trim().orEmpty()
+        val mimeType = inferMediaMimeType(fileName, rawMime)
+        val sizeBytes = parts.getOrNull(2)?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
         return MediaFileRef(
             mediaId = mediaId,
             mimeType = mimeType,

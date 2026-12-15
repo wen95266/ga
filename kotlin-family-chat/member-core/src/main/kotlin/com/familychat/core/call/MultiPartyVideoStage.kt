@@ -1,6 +1,8 @@
 package com.familychat.core.call
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioManager
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -24,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.familychat.shared.VideoRoomParticipantDto
@@ -53,8 +56,10 @@ fun MultiPartyVideoRoomStage(
     onSendRoomMediaFrame: (targetMemberId: String, kind: String, payload: String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
+    var stageNotified by remember { mutableStateOf(false) }
     var mediaError by remember(myMemberId) { mutableStateOf<String?>(null) }
     val pendingJsQueue = remember { mutableListOf<String>() }
 
@@ -89,6 +94,11 @@ fun MultiPartyVideoRoomStage(
         val wv = webViewRef ?: return@LaunchedEffect
         if (!pageLoaded) return@LaunchedEffect
         flushRoomJs(wv)
+        if (!stageNotified) {
+            stageNotified = true
+            yield()
+            onRoomStageReady()
+        }
     }
 
     val participantsJson = remember(participants) {
@@ -100,6 +110,7 @@ fun MultiPartyVideoRoomStage(
                     put("displayName", p.displayName)
                     put("micMuted", p.micMuted)
                     put("camOff", p.camOff)
+                    put("joinedAt", p.joinedAt)
                 }
             )
         }
@@ -124,11 +135,6 @@ fun MultiPartyVideoRoomStage(
         if (webViewRef != null && pageLoaded) {
             dispatchJs("window.hearthRoomSetCameraOff($camOff);")
         }
-    }
-
-    LaunchedEffect(Unit) {
-        yield()
-        onRoomStageReady()
     }
 
     LaunchedEffect(signalEvents) {
@@ -161,11 +167,30 @@ fun MultiPartyVideoRoomStage(
     }
 
     DisposableEffect(Unit) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val prevMode = am?.mode ?: AudioManager.MODE_NORMAL
+        @Suppress("DEPRECATION")
+        val prevSpeaker = am?.isSpeakerphoneOn ?: false
+        if (am != null) {
+            runCatching {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = true
+            }
+        }
         onDispose {
+            if (am != null) {
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = prevSpeaker
+                    am.mode = prevMode
+                }
+            }
             onRoomStageDisposed()
             val wv = webViewRef
             webViewRef = null
             pageLoaded = false
+            stageNotified = false
             synchronized(pendingJsQueue) { pendingJsQueue.clear() }
             if (wv != null) {
                 runCatching {

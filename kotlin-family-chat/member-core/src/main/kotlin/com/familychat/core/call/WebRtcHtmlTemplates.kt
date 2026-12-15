@@ -9,18 +9,21 @@ internal const val WEBRTC_CALL_HTML = """
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; background:#090D16; overflow:hidden; }
   #remote { position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:cover; background:transparent; z-index:2; transform:translateZ(0); }
-  #remote-fallback { position:absolute; inset:0; width:100%; height:100%; display:none; object-fit:cover; background:#090D16; z-index:1; }
+  #remote-fallback { position:absolute; inset:0; width:100%; height:100%; display:none; object-fit:cover; background:#090D16; z-index:4; }
   #local { position:fixed; right:16px; top:128px; width:112px; height:158px; display:none; border-radius:14px; object-fit:cover; border:2px solid rgba(255,255,255,0.28); background:#1E293B; z-index:20; pointer-events:none; transform:scaleX(-1) translateZ(0); }
+  #relay-capture { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0.01; pointer-events:none; z-index:-1; }
 </style>
 </head>
 <body>
-<img id="remote-fallback" alt="" />
+<video id="relay-capture" autoplay playsinline webkit-playsinline muted></video>
 <video id="remote" autoplay playsinline webkit-playsinline></video>
+<img id="remote-fallback" alt="" />
 <video id="local" autoplay playsinline webkit-playsinline muted></video>
 <script>
   let pc = null;
   let pcPromise = null;
   let localStream = null;
+  let localMediaPromise = null;
   let remoteStream = null;
   let pendingIce = [];
   let isCaller = false;
@@ -31,8 +34,8 @@ internal const val WEBRTC_CALL_HTML = """
   let desiredCamOff = false;
   let callStartedAt = 0;
   let relayTimer = null;
+  let watchdogTimer = null;
   let relayCanvas = null;
-  let relayVideoEl = null;
   let lastRelayReceivedAt = 0;
   let peerSignaledAccepted = false;
 
@@ -52,60 +55,83 @@ internal const val WEBRTC_CALL_HTML = """
     } catch (e) {}
   }
 
+  function syncLocalVideoPreview() {
+    const localEl = document.getElementById('local');
+    const capEl = document.getElementById('relay-capture');
+    if (localStream) {
+      localStream.getAudioTracks().forEach(t => { t.enabled = !desiredMicMuted; });
+      localStream.getVideoTracks().forEach(t => { t.enabled = !desiredCamOff; });
+    }
+    const hasVideo = Boolean(localStream && localStream.getVideoTracks().length > 0 && !desiredCamOff);
+    if (localEl) {
+      if (localStream && localEl.srcObject !== localStream) {
+        localEl.srcObject = localStream;
+      }
+      localEl.style.display = hasVideo ? 'block' : 'none';
+      if (hasVideo) localEl.play().catch(() => {});
+    }
+    if (capEl) {
+      if (localStream && capEl.srcObject !== localStream) {
+        capEl.srcObject = localStream;
+      }
+      if (hasVideo) capEl.play().catch(() => {});
+    }
+  }
+
   async function acquireLocalMedia(mediaType) {
     if (localStream) {
-      localStream.getAudioTracks().forEach(t => { t.enabled = !desiredMicMuted; });
-      localStream.getVideoTracks().forEach(t => { t.enabled = !desiredCamOff; });
+      syncLocalVideoPreview();
       return localStream;
     }
-    let warn = '';
-    if (mediaType === 'video') {
-      try {
-        localStream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
-        });
-      } catch (e1) {
+    if (localMediaPromise) {
+      return localMediaPromise;
+    }
+    localMediaPromise = (async () => {
+      let warn = '';
+      if (mediaType === 'video') {
         try {
-          localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-        } catch (e2) {
+          localStream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+          });
+        } catch (e1) {
           try {
-            localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-            warn = '未检测到可用摄像头，已切换为仅接收对方画面 + 语音模式';
-          } catch (e3) {
-            localStream = null;
-            warn = '未开启麦克风/摄像头权限，当前仅可观看对方画面';
+            localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+          } catch (e2) {
+            try {
+              localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+              warn = '未检测到可用摄像头，已切换为仅接收对方画面 + 语音模式';
+            } catch (e3) {
+              localStream = null;
+              warn = '未开启麦克风/摄像头权限，当前仅可观看对方画面';
+            }
           }
         }
+      } else {
+        try {
+          localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        } catch (e4) {
+          localStream = null;
+          warn = '未开启麦克风权限，当前仅可接听对方语音';
+        }
       }
-    } else {
-      try {
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      } catch (e4) {
-        localStream = null;
-        warn = '未开启麦克风权限，当前仅可接听对方语音';
-      }
+      reportNotice(warn);
+      syncLocalVideoPreview();
+      return localStream;
+    })();
+    try {
+      return await localMediaPromise;
+    } finally {
+      localMediaPromise = null;
     }
-    reportNotice(warn);
-    if (localStream) {
-      localStream.getAudioTracks().forEach(t => { t.enabled = !desiredMicMuted; });
-      localStream.getVideoTracks().forEach(t => { t.enabled = !desiredCamOff; });
-    }
-    const localEl = document.getElementById('local');
-    if (localEl && localStream && localStream.getVideoTracks().length > 0 && !desiredCamOff) {
-      localEl.style.display = 'block';
-      localEl.srcObject = localStream;
-      localEl.play().catch(() => {});
-    }
-    return localStream;
   }
 
   function updateFallbackVisibility() {
     const remoteEl = document.getElementById('remote');
     const fbEl = document.getElementById('remote-fallback');
     if (!remoteEl || !fbEl) return;
-    const nativeHasFrame = remoteEl.videoWidth > 0;
-    const hasRecentRelay = (Date.now() - lastRelayReceivedAt < 5000) && fbEl.getAttribute('src');
+    const nativeHasFrame = remoteEl.videoWidth > 0 && remoteEl.readyState >= 2;
+    const hasRecentRelay = (Date.now() - lastRelayReceivedAt < 5000) && Boolean(fbEl.getAttribute('src'));
     if (nativeHasFrame) {
       remoteEl.style.opacity = '1';
       fbEl.style.display = 'none';
@@ -118,18 +144,31 @@ internal const val WEBRTC_CALL_HTML = """
     }
   }
 
-  function bindRemoteVideoElement(forceRebind) {
+  function playRemoteVideoSafely() {
     const remoteEl = document.getElementById('remote');
     if (!remoteEl || !remoteStream) return;
-    if (forceRebind) {
-      remoteStream = new MediaStream(remoteStream.getTracks());
-      try { remoteEl.srcObject = null; } catch (e) {}
-      remoteEl.srcObject = remoteStream;
-    } else if (remoteEl.srcObject !== remoteStream) {
+    remoteEl.play().catch(() => {
+      if (!remoteEl.muted) {
+        remoteEl.muted = true;
+        remoteEl.play().catch(() => {});
+      }
+    });
+  }
+
+  function bindRemoteVideoElement() {
+    const remoteEl = document.getElementById('remote');
+    if (!remoteEl || !remoteStream) return;
+    if (remoteEl.srcObject !== remoteStream) {
       remoteEl.srcObject = remoteStream;
     }
-    remoteEl.onloadedmetadata = () => { remoteEl.play().catch(() => {}); };
-    remoteEl.onloadeddata = () => { remoteEl.play().catch(() => {}); };
+    remoteEl.onloadedmetadata = () => {
+      playRemoteVideoSafely();
+      updateFallbackVisibility();
+    };
+    remoteEl.onloadeddata = () => {
+      playRemoteVideoSafely();
+      updateFallbackVisibility();
+    };
     remoteEl.onplaying = () => {
       updateFallbackVisibility();
       if (remoteEl.videoWidth > 0) {
@@ -141,31 +180,23 @@ internal const val WEBRTC_CALL_HTML = """
       if (remoteEl.videoWidth > 0) {
         reportStatus('WebRTC P2P加密视频中 (' + remoteEl.videoWidth + 'x' + remoteEl.videoHeight + ')');
       }
-      remoteEl.play().catch(() => {});
+      playRemoteVideoSafely();
     };
-    remoteEl.play().catch(() => {
-      if (!remoteEl.muted) {
-        remoteEl.muted = true;
-        remoteEl.play().catch(() => {});
-      }
-    });
+    playRemoteVideoSafely();
   }
 
   function attachRemoteTrack(track, streams) {
     if (!remoteStream) {
       remoteStream = new MediaStream();
     }
-    let addedVideo = false;
     const addTrackIfMissing = (t) => {
       if (!t) return;
       if (!remoteStream.getTracks().some(existing => existing.id === t.id)) {
         remoteStream.addTrack(t);
-        if (t.kind === 'video') addedVideo = true;
       }
       t.onunmute = () => {
-        const el = document.getElementById('remote');
-        const needsRebind = t.kind === 'video' && el && el.videoWidth === 0;
-        bindRemoteVideoElement(Boolean(needsRebind));
+        bindRemoteVideoElement();
+        updateFallbackVisibility();
         if (t.kind === 'video') {
           reportStatus('已收到对方视频流，正在解码渲染...');
         }
@@ -175,12 +206,34 @@ internal const val WEBRTC_CALL_HTML = """
       streams[0].getTracks().forEach(addTrackIfMissing);
     }
     addTrackIfMissing(track);
-    bindRemoteVideoElement(addedVideo);
+    bindRemoteVideoElement();
     if (remoteStream.getVideoTracks().length > 0) {
       reportStatus('已接入对方音视频轨道');
     } else if (remoteStream.getAudioTracks().length > 0) {
       reportStatus(lastMediaType === 'video' ? '音频已连通，正在等待对方视频画面...' : 'WebRTC 端到端加密语音通话中');
     }
+  }
+
+  function startRemoteWatchdog() {
+    if (watchdogTimer) return;
+    watchdogTimer = setInterval(() => {
+      if (!pc) return;
+      syncLocalVideoPreview();
+      const remoteEl = document.getElementById('remote');
+      if (remoteEl && remoteStream && remoteStream.getTracks().length > 0) {
+        if (remoteEl.srcObject !== remoteStream) {
+          bindRemoteVideoElement();
+        } else if (remoteEl.paused) {
+          playRemoteVideoSafely();
+        }
+        updateFallbackVisibility();
+        if (remoteEl.videoWidth > 0) {
+          reportStatus('WebRTC P2P加密视频中 (' + remoteEl.videoWidth + 'x' + remoteEl.videoHeight + ')');
+        }
+      } else {
+        updateFallbackVisibility();
+      }
+    }, 1000);
   }
 
   function startOneToOneRelayPump() {
@@ -201,19 +254,18 @@ internal const val WEBRTC_CALL_HTML = """
         return;
       }
       const needFallback = (iceState === 'failed' || iceState === 'disconnected') ||
-        (callStartedAt > 0 && (Date.now() - callStartedAt > 3600));
+        (callStartedAt > 0 && (Date.now() - callStartedAt > 2400));
       if (!needFallback) return;
 
-      if (!relayVideoEl) {
-        relayVideoEl = document.createElement('video');
-        relayVideoEl.muted = true;
-        relayVideoEl.playsInline = true;
+      const localEl = document.getElementById('local');
+      const capEl = document.getElementById('relay-capture');
+      const srcEl = (localEl && localEl.videoWidth > 0) ? localEl : capEl;
+      if (!srcEl) return;
+      if (srcEl.srcObject !== localStream) {
+        srcEl.srcObject = localStream;
+        srcEl.play().catch(() => {});
       }
-      if (relayVideoEl.srcObject !== localStream) {
-        relayVideoEl.srcObject = localStream;
-        relayVideoEl.play().catch(() => {});
-      }
-      if (!relayVideoEl.videoWidth) return;
+      if (!srcEl.videoWidth) return;
       if (!relayCanvas) {
         relayCanvas = document.createElement('canvas');
         relayCanvas.width = 320;
@@ -221,12 +273,12 @@ internal const val WEBRTC_CALL_HTML = """
       }
       const ctx = relayCanvas.getContext('2d');
       if (!ctx) return;
-      ctx.drawImage(relayVideoEl, 0, 0, 320, 240);
+      ctx.drawImage(srcEl, 0, 0, 320, 240);
       const dataUrl = relayCanvas.toDataURL('image/jpeg', 0.5);
       if (window.HearthNativeCall && window.HearthNativeCall.postMediaFrame) {
         window.HearthNativeCall.postMediaFrame('video', dataUrl);
       }
-    }, 180);
+    }, 170);
   }
 
   function stopOneToOneRelayPump() {
@@ -234,10 +286,12 @@ internal const val WEBRTC_CALL_HTML = """
       clearInterval(relayTimer);
       relayTimer = null;
     }
-    if (relayVideoEl) {
-      relayVideoEl.srcObject = null;
-      relayVideoEl = null;
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
     }
+    const capEl = document.getElementById('relay-capture');
+    if (capEl) capEl.srcObject = null;
   }
 
   async function ensurePc(mediaType) {
@@ -248,13 +302,16 @@ internal const val WEBRTC_CALL_HTML = """
       await acquireLocalMedia(lastMediaType);
       if (!callStartedAt) callStartedAt = Date.now();
       startOneToOneRelayPump();
+      startRemoteWatchdog();
       const created = new RTCPeerConnection({
         iceServers: [
           { urls: 'stun:stun.cloudflare.com:3478' },
           { urls: 'stun:stun.miwifi.com:3478' },
           { urls: 'stun:stun.qq.com:3478' },
           { urls: 'stun:stun.l.google.com:19302' }
-        ]
+        ],
+        bundlePolicy: 'max-bundle',
+        rtcpMuxPolicy: 'require'
       });
       let hasAudio = false;
       let hasVideo = false;
@@ -284,7 +341,7 @@ internal const val WEBRTC_CALL_HTML = """
           if (remoteEl && remoteEl.videoWidth > 0) {
             reportStatus('WebRTC P2P加密视频中 (' + remoteEl.videoWidth + 'x' + remoteEl.videoHeight + ')');
           } else if (remoteStream && remoteStream.getVideoTracks().length > 0) {
-            bindRemoteVideoElement(false);
+            bindRemoteVideoElement();
             reportStatus('P2P已连通，正在等待首帧画面...');
           } else if (lastMediaType === 'video') {
             reportStatus('通话已连通，正在加载视频流...');
@@ -447,19 +504,12 @@ internal const val WEBRTC_CALL_HTML = """
 
   window.hearthSetMuted = function(muted) {
     desiredMicMuted = Boolean(muted);
-    if (!localStream) return;
-    localStream.getAudioTracks().forEach(t => t.enabled = !desiredMicMuted);
+    syncLocalVideoPreview();
   };
 
   window.hearthSetCameraOff = function(off) {
     desiredCamOff = Boolean(off);
-    if (localStream) {
-      localStream.getVideoTracks().forEach(t => t.enabled = !desiredCamOff);
-    }
-    const localEl = document.getElementById('local');
-    if (localEl) {
-      localEl.style.display = (!desiredCamOff && localStream && localStream.getVideoTracks().length > 0) ? 'block' : 'none';
-    }
+    syncLocalVideoPreview();
   };
 
   window.hearthCloseCall = function() {
@@ -469,10 +519,10 @@ internal const val WEBRTC_CALL_HTML = """
     const localEl = document.getElementById('local');
     if (localEl) { localEl.srcObject = null; localEl.style.display = 'none'; }
     const remoteEl = document.getElementById('remote');
-    if (remoteEl) { remoteEl.srcObject = null; }
+    if (remoteEl) { remoteEl.srcObject = null; remoteEl.muted = false; }
     const fbEl = document.getElementById('remote-fallback');
     if (fbEl) { fbEl.removeAttribute('src'); fbEl.style.display = 'none'; }
-    pc = null; pcPromise = null; localStream = null; remoteStream = null; pendingIce = [];
+    pc = null; pcPromise = null; localStream = null; localMediaPromise = null; remoteStream = null; pendingIce = [];
     isCaller = false; makingOffer = false; iceRestartAttempted = false;
     desiredMicMuted = false; desiredCamOff = false;
     callStartedAt = 0; lastRelayReceivedAt = 0; peerSignaledAccepted = false;
@@ -491,6 +541,7 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
 <style>
   * { box-sizing:border-box; }
   html, body { margin:0; padding:0; width:100%; height:100%; background:#0B111E; font-family:sans-serif; overflow:auto; }
+  #relay-capture { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0.01; pointer-events:none; z-index:-1; }
   #grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; padding:8px; width:100%; min-height:100%; align-content:start; }
   .tile { position:relative; background:#151F32; border:1px solid #24324D; border-radius:10px; overflow:hidden; aspect-ratio:4/3; }
   .tile video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; background:transparent; z-index:1; transform:translateZ(0); }
@@ -502,6 +553,7 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
 </style>
 </head>
 <body>
+<video id="relay-capture" autoplay playsinline webkit-playsinline muted></video>
 <div id="grid"></div>
 <script>
   let myId = '';
@@ -512,12 +564,13 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
   let desiredCamOff = false;
   let participants = [];
   const peers = new Map();
+  const peerFirstSeenAt = new Map();
   const earlyIceByPeer = new Map();
   const fallbackFramesByPeer = new Map();
   let syncQueue = Promise.resolve();
   let relayTimer = null;
+  let watchdogTimer = null;
   let relayCanvas = null;
-  let relayVideoEl = null;
 
   function reportNotice(msg) {
     try {
@@ -531,6 +584,11 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
     if (!localStream) return;
     localStream.getAudioTracks().forEach(t => { t.enabled = !desiredMicMuted; });
     localStream.getVideoTracks().forEach(t => { t.enabled = !desiredCamOff; });
+    const capEl = document.getElementById('relay-capture');
+    if (capEl) {
+      if (capEl.srcObject !== localStream) capEl.srcObject = localStream;
+      if (!desiredCamOff && localStream.getVideoTracks().length > 0) capEl.play().catch(() => {});
+    }
   }
 
   async function ensureLocalStream() {
@@ -572,6 +630,29 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
   }
 
   function startMultiRelayPump() {
+    if (!watchdogTimer) {
+      watchdogTimer = setInterval(() => {
+        if (!myId || !participants.length) return;
+        const grid = document.getElementById('grid');
+        if (grid) {
+          Array.from(grid.children).forEach(tile => {
+            const v = tile.querySelector('video');
+            if (v && v.srcObject && v.paused) {
+              playTileVideo(v);
+            }
+          });
+        }
+        renderGrid();
+        const now = Date.now();
+        participants.forEach(p => {
+          if (p.memberId === myId) return;
+          const seenAt = peerFirstSeenAt.get(p.memberId) || now;
+          if (!peers.has(p.memberId) && (now - seenAt > 2400)) {
+            initiateOfferToPeer(p.memberId, p.joinedAt || 0);
+          }
+        });
+      }, 1000);
+    }
     if (relayTimer) return;
     relayTimer = setInterval(() => {
       if (!myId || !localStream || desiredCamOff || !localStream.getVideoTracks().length) return;
@@ -584,21 +665,21 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         const tile = grid ? Array.from(grid.children).find(el => el.dataset && el.dataset.tileId === p.memberId) : null;
         const v = tile ? tile.querySelector('video') : null;
         const nativeOk = Boolean(v && v.videoWidth > 0 && entry && (entry.pc.iceConnectionState === 'connected' || entry.pc.iceConnectionState === 'completed'));
-        const stalled = !entry || entry.pc.iceConnectionState === 'failed' || entry.pc.iceConnectionState === 'disconnected' || (Date.now() - (entry.joinedAt || 0) > 4000);
+        const stalled = !entry || entry.pc.iceConnectionState === 'failed' || entry.pc.iceConnectionState === 'disconnected' || (Date.now() - (entry.joinedAt || 0) > 2400);
         if (!nativeOk && stalled) needPeers.push(p.memberId);
       });
       if (!needPeers.length) return;
 
-      if (!relayVideoEl) {
-        relayVideoEl = document.createElement('video');
-        relayVideoEl.muted = true;
-        relayVideoEl.playsInline = true;
+      const localTile = grid ? Array.from(grid.children).find(el => el.dataset && el.dataset.tileId === '__local__') : null;
+      const localTileVideo = localTile ? localTile.querySelector('video') : null;
+      const capEl = document.getElementById('relay-capture');
+      const srcEl = (localTileVideo && localTileVideo.videoWidth > 0) ? localTileVideo : capEl;
+      if (!srcEl) return;
+      if (srcEl.srcObject !== localStream) {
+        srcEl.srcObject = localStream;
+        srcEl.play().catch(() => {});
       }
-      if (relayVideoEl.srcObject !== localStream) {
-        relayVideoEl.srcObject = localStream;
-        relayVideoEl.play().catch(() => {});
-      }
-      if (!relayVideoEl.videoWidth) return;
+      if (!srcEl.videoWidth) return;
       if (!relayCanvas) {
         relayCanvas = document.createElement('canvas');
         relayCanvas.width = 320;
@@ -606,12 +687,12 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       }
       const ctx = relayCanvas.getContext('2d');
       if (!ctx) return;
-      ctx.drawImage(relayVideoEl, 0, 0, 320, 240);
+      ctx.drawImage(srcEl, 0, 0, 320, 240);
       const dataUrl = relayCanvas.toDataURL('image/jpeg', 0.48);
       needPeers.forEach(pid => {
         window.HearthMultiVideo.postRoomMediaFrame(pid, 'video', dataUrl);
       });
-    }, 190);
+    }, 180);
   }
 
   function stopMultiRelayPump() {
@@ -619,13 +700,15 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       clearInterval(relayTimer);
       relayTimer = null;
     }
-    if (relayVideoEl) {
-      relayVideoEl.srcObject = null;
-      relayVideoEl = null;
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
     }
+    const capEl = document.getElementById('relay-capture');
+    if (capEl) capEl.srcObject = null;
   }
 
-  function createPeer(peerId) {
+  function createPeer(peerId, serverJoinedAt) {
     if (peers.has(peerId)) return peers.get(peerId);
     const pc = new RTCPeerConnection({
       iceServers: [
@@ -633,7 +716,9 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         { urls: 'stun:stun.miwifi.com:3478' },
         { urls: 'stun:stun.qq.com:3478' },
         { urls: 'stun:stun.l.google.com:19302' }
-      ]
+      ],
+      bundlePolicy: 'max-bundle',
+      rtcpMuxPolicy: 'require'
     });
     const earlyIce = earlyIceByPeer.get(peerId) || [];
     earlyIceByPeer.delete(peerId);
@@ -641,11 +726,11 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       pc,
       pendingIce: earlyIce.slice(),
       stream: new MediaStream(),
-      streamVersion: 0,
       makingOffer: false,
       iceRestartAttempted: false,
       connText: '连接中...',
-      joinedAt: Date.now()
+      joinedAt: Date.now(),
+      serverJoinedAt: serverJoinedAt || 0
     };
     let hasAudio = false;
     let hasVideo = false;
@@ -663,16 +748,12 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       try { pc.addTransceiver('video', { direction: 'recvonly' }); } catch (e) {}
     }
     pc.ontrack = (e) => {
-      let changed = false;
       const addTrack = (t) => {
         if (!t) return;
         if (!entry.stream.getTracks().some(ex => ex.id === t.id)) {
           entry.stream.addTrack(t);
-          changed = true;
         }
         t.onunmute = () => {
-          entry.stream = new MediaStream(entry.stream.getTracks());
-          entry.streamVersion++;
           renderGrid();
         };
       };
@@ -680,10 +761,6 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         e.streams[0].getTracks().forEach(addTrack);
       }
       addTrack(e.track);
-      if (changed) {
-        entry.stream = new MediaStream(entry.stream.getTracks());
-        entry.streamVersion++;
-      }
       renderGrid();
     };
     pc.oniceconnectionstatechange = async () => {
@@ -727,6 +804,27 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
     return entry;
   }
 
+  function initiateOfferToPeer(peerId, serverJoinedAt) {
+    syncQueue = syncQueue.then(async () => {
+      if (!myId || peerId === myId || peers.has(peerId)) return;
+      await ensureLocalStream();
+      const entry = createPeer(peerId, serverJoinedAt);
+      if (entry.makingOffer || entry.pc.signalingState !== 'stable') return;
+      try {
+        entry.makingOffer = true;
+        const offer = await entry.pc.createOffer();
+        await entry.pc.setLocalDescription(offer);
+        if (window.HearthMultiVideo) {
+          window.HearthMultiVideo.postRoomOffer(peerId, offer.sdp, 'video');
+        }
+      } catch (e) {
+      } finally {
+        entry.makingOffer = false;
+      }
+      renderGrid();
+    }).catch(() => {});
+  }
+
   function playTileVideo(v) {
     if (!v) return;
     v.play().catch(() => {
@@ -748,8 +846,8 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       v.autoplay = true;
       v.playsInline = true;
       v.setAttribute('webkit-playsinline', '');
-      v.onloadedmetadata = () => { playTileVideo(v); };
-      v.onloadeddata = () => { playTileVideo(v); };
+      v.onloadedmetadata = () => { playTileVideo(v); renderGrid(); };
+      v.onloadeddata = () => { playTileVideo(v); renderGrid(); };
       v.onplaying = () => { renderGrid(); };
       v.onresize = () => { playTileVideo(v); renderGrid(); };
 
@@ -821,13 +919,9 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         !p.camOff
       );
       const hasAnyTrack = Boolean(entry && entry.stream && entry.stream.getTracks().length > 0);
-      if (entry && entry.stream && hasAnyTrack) {
-        const verStr = String(entry.streamVersion || 0);
-        if (v.srcObject !== entry.stream || v.dataset.streamVer !== verStr) {
-          v.srcObject = entry.stream;
-          v.dataset.streamVer = verStr;
-          playTileVideo(v);
-        }
+      if (entry && entry.stream && hasAnyTrack && v.srcObject !== entry.stream) {
+        v.srcObject = entry.stream;
+        playTileVideo(v);
       }
       const hasNativeRendered = Boolean(hasLiveTrack && v.videoWidth > 0);
       const fbRec = fallbackFramesByPeer.get(p.memberId);
@@ -882,19 +976,28 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
     participants = JSON.parse(participantsJson || '[]');
     syncQueue = syncQueue.then(async () => {
       await ensureLocalStream();
-      const activeIds = new Set(participants.map(p => p.memberId));
+      const activeById = new Map();
+      participants.forEach(p => activeById.set(p.memberId, p));
       for (const [pid, entry] of peers.entries()) {
-        if (!activeIds.has(pid)) {
+        const activePeer = activeById.get(pid);
+        const sessionReset = Boolean(activePeer && activePeer.joinedAt && entry.serverJoinedAt && activePeer.joinedAt !== entry.serverJoinedAt);
+        if (!activePeer || sessionReset) {
           try { entry.pc.close(); } catch (e) {}
           peers.delete(pid);
           earlyIceByPeer.delete(pid);
-          fallbackFramesByPeer.delete(pid);
+          if (!activePeer) {
+            peerFirstSeenAt.delete(pid);
+            fallbackFramesByPeer.delete(pid);
+          }
         }
       }
       for (const p of participants) {
         if (p.memberId === myId) continue;
+        if (!peerFirstSeenAt.has(p.memberId)) {
+          peerFirstSeenAt.set(p.memberId, Date.now());
+        }
         if (!peers.has(p.memberId) && myId < p.memberId) {
-          const entry = createPeer(p.memberId);
+          const entry = createPeer(p.memberId, p.joinedAt || 0);
           try {
             entry.makingOffer = true;
             const offer = await entry.pc.createOffer();
@@ -918,7 +1021,11 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
     syncQueue = syncQueue.then(async () => {
       try {
         await ensureLocalStream();
-        const entry = createPeer(peerId);
+        const pInfo = participants.find(x => x.memberId === peerId);
+        const entry = createPeer(peerId, pInfo ? (pInfo.joinedAt || 0) : 0);
+        if (pInfo && pInfo.joinedAt && !entry.serverJoinedAt) {
+          entry.serverJoinedAt = pInfo.joinedAt;
+        }
         const polite = Boolean(myId && myId < peerId);
         const collision = entry.makingOffer || entry.pc.signalingState !== 'stable';
         if (collision) {
@@ -1002,6 +1109,7 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
     stopMultiRelayPump();
     for (const entry of peers.values()) { try { entry.pc.close(); } catch (e) {} }
     peers.clear();
+    peerFirstSeenAt.clear();
     earlyIceByPeer.clear();
     fallbackFramesByPeer.clear();
     try { if (localStream) localStream.getTracks().forEach(t => t.stop()); } catch (e) {}

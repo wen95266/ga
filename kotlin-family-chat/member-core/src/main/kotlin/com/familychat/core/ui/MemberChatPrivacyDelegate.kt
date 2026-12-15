@@ -559,6 +559,8 @@ internal class MemberChatPrivacyDelegate(
             appContext.cacheDir.listFiles()?.forEach { file ->
                 if (file.name.startsWith("voice_") || file.name.startsWith("play_")) {
                     runCatching { file.delete() }
+                } else if (file.isDirectory && (file.name == "hearth_play" || file.name == "hearth_tmp")) {
+                    runCatching { file.deleteRecursively() }
                 }
             }
         }

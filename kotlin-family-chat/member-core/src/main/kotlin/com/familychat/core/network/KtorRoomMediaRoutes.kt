@@ -11,11 +11,15 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.header
 import io.ktor.server.request.receive
+import io.ktor.server.request.receiveStream
 import io.ktor.server.response.respond
-import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.FileOutputStream
 import java.util.UUID
 
 internal fun Route.registerHearthRoomMediaRoutes(engine: KtorChatEngine) {
@@ -144,16 +148,7 @@ internal fun Route.registerHearthRoomMediaRoutes(engine: KtorChatEngine) {
         }
         val contentLen = call.request.header(HttpHeaders.ContentLength)?.toLongOrNull()
         if (contentLen != null && contentLen > HearthProtocol.MEDIA_MAX_ENCRYPTED_BYTES) {
-            call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("加密媒体文件过大"))
-            return@post
-        }
-        val encryptedBytes = call.receive<ByteArray>()
-        if (encryptedBytes.isEmpty()) {
-            call.respond(HttpStatusCode.BadRequest, ErrorResponse("媒体内容不能为空"))
-            return@post
-        }
-        if (encryptedBytes.size > HearthProtocol.MEDIA_MAX_ENCRYPTED_BYTES) {
-            call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("加密媒体文件过大"))
+            call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("加密媒体文件过大（上限 100MB）"))
             return@post
         }
         val mediaId = UUID.randomUUID().toString()
@@ -162,7 +157,35 @@ internal fun Route.registerHearthRoomMediaRoutes(engine: KtorChatEngine) {
             return@post
         }
         engine.mediaDir.mkdirs()
-        target.writeBytes(encryptedBytes)
+        var totalWritten = 0L
+        var tooLarge = false
+        withContext(Dispatchers.IO) {
+            call.receiveStream().use { inp ->
+                FileOutputStream(target).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        totalWritten += n
+                        if (totalWritten > HearthProtocol.MEDIA_MAX_ENCRYPTED_BYTES) {
+                            tooLarge = true
+                            break
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+        }
+        if (tooLarge) {
+            runCatching { target.delete() }
+            call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("加密媒体文件过大（上限 100MB）"))
+            return@post
+        }
+        if (totalWritten <= 0L) {
+            runCatching { target.delete() }
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("媒体内容不能为空"))
+            return@post
+        }
         if (!room.isPrivate) {
             engine.ephemeralMediaRefs[mediaId] = EphemeralMediaRef(
                 mediaId = mediaId,
@@ -171,7 +194,7 @@ internal fun Route.registerHearthRoomMediaRoutes(engine: KtorChatEngine) {
                 createdAt = System.currentTimeMillis()
             )
         }
-        call.respond(MediaUploadResponse(mediaId = mediaId, sizeBytes = encryptedBytes.size.toLong()))
+        call.respond(MediaUploadResponse(mediaId = mediaId, sizeBytes = totalWritten))
     }
 
     get("/api/v1/rooms/{roomId}/media/{mediaId}") {
@@ -192,6 +215,16 @@ internal fun Route.registerHearthRoomMediaRoutes(engine: KtorChatEngine) {
             call.respond(HttpStatusCode.NotFound, ErrorResponse("媒体文件不存在或已被清理"))
             return@get
         }
-        call.respondBytes(file.readBytes(), ContentType.Application.OctetStream)
+        call.respondOutputStream(
+            contentType = ContentType.Application.OctetStream,
+            status = HttpStatusCode.OK,
+            contentLength = file.length()
+        ) {
+            withContext(Dispatchers.IO) {
+                file.inputStream().use { inp ->
+                    inp.copyTo(this@respondOutputStream, 64 * 1024)
+                }
+            }
+        }
     }
 }

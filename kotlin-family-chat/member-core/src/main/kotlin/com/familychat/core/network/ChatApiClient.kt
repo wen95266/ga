@@ -55,10 +55,17 @@ import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
@@ -342,6 +349,58 @@ class ChatApiClient {
         ensureSuccess(resp).body()
     }
 
+    suspend fun uploadEncryptedMediaFile(
+        baseUrl: String,
+        token: String,
+        roomId: String,
+        encryptedFile: File
+    ): Result<MediaUploadResponse> = runCatching {
+        require(encryptedFile.exists() && encryptedFile.isFile && encryptedFile.length() > 0L) {
+            "加密媒体文件为空"
+        }
+        val encodedRoomId = encodePathSegment(roomId)
+        val targetUrl = "${normalizeUrl(baseUrl)}/api/v1/rooms/$encodedRoomId/media"
+        withContext(Dispatchers.IO) {
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 300_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "application/octet-stream")
+                setFixedLengthStreamingMode(encryptedFile.length())
+            }
+            try {
+                conn.outputStream.use { out ->
+                    FileInputStream(encryptedFile).use { inp ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+                val code = conn.responseCode
+                val bodyText = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader(StandardCharsets.UTF_8)
+                    ?.use { it.readText() }
+                    .orEmpty()
+                if (code == 401) {
+                    throw UnauthorizedSessionException("登录凭证已失效，请重新登录")
+                }
+                if (code !in 200..299) {
+                    val errMsg = runCatching { json.decodeFromString<ErrorResponse>(bodyText).error }.getOrNull()
+                        ?: "上传失败 ($code)"
+                    throw IllegalStateException(errMsg)
+                }
+                json.decodeFromString<MediaUploadResponse>(bodyText)
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     suspend fun downloadEncryptedMedia(
         baseUrl: String,
         token: String,
@@ -354,6 +413,54 @@ class ChatApiClient {
             header(HttpHeaders.Authorization, "Bearer $token")
         }
         ensureSuccess(resp).body()
+    }
+
+    suspend fun downloadEncryptedMediaToFile(
+        baseUrl: String,
+        token: String,
+        roomId: String,
+        mediaId: String,
+        destFile: File
+    ): Result<File> = runCatching {
+        val encodedRoomId = encodePathSegment(roomId)
+        val encodedMediaId = encodePathSegment(mediaId)
+        val targetUrl = "${normalizeUrl(baseUrl)}/api/v1/rooms/$encodedRoomId/media/$encodedMediaId"
+        destFile.parentFile?.mkdirs()
+        withContext(Dispatchers.IO) {
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 300_000
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            try {
+                val code = conn.responseCode
+                if (code == 401) {
+                    throw UnauthorizedSessionException("登录凭证已失效，请重新登录")
+                }
+                if (code !in 200..299) {
+                    val errText = conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    val errMsg = runCatching { json.decodeFromString<ErrorResponse>(errText).error }.getOrNull()
+                        ?: "媒体下载失败 ($code)"
+                    throw IllegalStateException(errMsg)
+                }
+                conn.inputStream.use { inp ->
+                    FileOutputStream(destFile).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+                destFile
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }.onFailure {
+        runCatching { destFile.delete() }
     }
 
     suspend fun fetchVideoRoomStatus(baseUrl: String, token: String): Result<VideoRoomStateDto> = runCatching {

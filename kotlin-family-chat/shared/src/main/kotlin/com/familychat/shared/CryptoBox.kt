@@ -1,5 +1,8 @@
 package com.familychat.shared
 
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -22,6 +25,7 @@ object CryptoBox {
     private const val KEY_FACTORY_ALGO = "PBKDF2WithHmacSHA256"
     private const val GCM_TAG_BITS = 128
     private const val IV_BYTES = 12
+    private const val STREAM_CHUNK_BYTES = 64 * 1024
     private const val ITERATIONS = 65_536
     private const val KEY_LENGTH_BITS = 256
     private const val MAX_KEY_CACHE_SIZE = 32
@@ -114,6 +118,63 @@ object CryptoBox {
         val cipher = Cipher.getInstance(ALGORITHM)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         cipher.doFinal(encrypted)
+    }
+
+    fun encryptFile(input: File, output: File, key: SecretKey): Result<Long> = runCatching {
+        require(input.exists() && input.isFile && input.length() > 0L) { "待加密媒体文件不存在" }
+        val iv = ByteArray(IV_BYTES)
+        random.nextBytes(iv)
+        val cipher = Cipher.getInstance(ALGORITHM)
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        output.parentFile?.mkdirs()
+        FileOutputStream(output).use { out ->
+            out.write(iv.size)
+            out.write(iv)
+            FileInputStream(input).use { inp ->
+                val buf = ByteArray(STREAM_CHUNK_BYTES)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    cipher.update(buf, 0, n)?.takeIf { it.isNotEmpty() }?.let { out.write(it) }
+                }
+            }
+            val finalBytes = cipher.doFinal()
+            if (finalBytes.isNotEmpty()) out.write(finalBytes)
+        }
+        output.length()
+    }.onFailure {
+        runCatching { output.delete() }
+    }
+
+    fun decryptFile(input: File, output: File, key: SecretKey): Result<Long> = runCatching {
+        require(input.exists() && input.isFile && input.length() > 1 + IV_BYTES) { "加密媒体文件无效" }
+        output.parentFile?.mkdirs()
+        FileInputStream(input).use { inp ->
+            val ivLen = inp.read()
+            require(ivLen in 12..16) { "加密媒体 IV 长度无效" }
+            val iv = ByteArray(ivLen)
+            var readIv = 0
+            while (readIv < ivLen) {
+                val r = inp.read(iv, readIv, ivLen - readIv)
+                require(r > 0) { "加密媒体头不完整" }
+                readIv += r
+            }
+            val cipher = Cipher.getInstance(ALGORITHM)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            FileOutputStream(output).use { out ->
+                val buf = ByteArray(STREAM_CHUNK_BYTES)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    cipher.update(buf, 0, n)?.takeIf { it.isNotEmpty() }?.let { out.write(it) }
+                }
+                val finalBytes = cipher.doFinal()
+                if (finalBytes.isNotEmpty()) out.write(finalBytes)
+            }
+        }
+        output.length()
+    }.onFailure {
+        runCatching { output.delete() }
     }
 
     fun hmacSha256Hex(secretKeyText: String, payload: String): String {

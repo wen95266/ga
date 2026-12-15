@@ -50,11 +50,13 @@ object WebPortalAssets {
   .video-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:8px; margin-top:10px; }
   .video-tile { position:relative; background:#0f172a; border:1px solid #1e293b; border-radius:10px; overflow:hidden; aspect-ratio:4/3; }
   .video-tile video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; background:transparent; z-index:1; }
-  .video-tile .video-fallback { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:none; z-index:2; background:#0f172a; }
+  .video-tile .video-fallback { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:none; z-index:4; background:#0f172a; }
   .video-tile[data-tile-id="__local__"] video { transform:scaleX(-1); }
   .video-ph { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; color:#94a3b8; font-size:24px; font-weight:700; background:#0f172a; z-index:3; }
   .video-ph-sub { font-size:11px; font-weight:500; color:#94a3b8; }
-  .video-label { position:absolute; left:8px; bottom:8px; right:8px; display:flex; justify-content:space-between; align-items:center; color:#f8fafc; font-size:11px; font-weight:600; text-shadow:0 1px 2px rgba(0,0,0,0.85); z-index:4; background:rgba(15,23,42,0.58); padding:3px 7px; border-radius:6px; }
+  .video-label { position:absolute; left:8px; bottom:8px; right:8px; display:flex; justify-content:space-between; align-items:center; color:#f8fafc; font-size:11px; font-weight:600; text-shadow:0 1px 2px rgba(0,0,0,0.85); z-index:5; background:rgba(15,23,42,0.58); padding:3px 7px; border-radius:6px; }
+  .media-status { padding:6px 12px; background:var(--brand-soft); color:var(--brand); font-size:12px; font-weight:600; border-top:1px solid var(--border); }
+  .btn-icon { width:38px; height:38px; border:1px solid var(--border) !important; background:#f8faf9 !important; color:var(--ink) !important; padding:0 !important; display:flex; align-items:center; justify-content:center; font-size:18px; flex-shrink:0; }
   .domain-item { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--border); font-size:12px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
   .row { display:flex; gap:8px; margin-top:8px; }
   .toggle-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:#fafbfa; margin-top:10px; }
@@ -114,7 +116,10 @@ object WebPortalAssets {
         </div>
       </div>
       <div class="msgs" id="msg-list"></div>
+      <div id="media-status" class="media-status hidden"></div>
       <div class="composer">
+        <input id="msg-media-file" type="file" accept="image/*,video/*,audio/*,*/*" class="hidden" onchange="handleWebMediaSelect(this)" />
+        <button type="button" class="btn-icon" title="发送图片/视频/文件" onclick="document.getElementById('msg-media-file').click()">+</button>
         <input id="msg-input" placeholder="输入端到端加密消息..." onkeydown="if(event.key==='Enter')sendMsg()" />
         <button onclick="sendMsg()">发送</button>
       </div>
@@ -140,6 +145,7 @@ object WebPortalAssets {
         <div id="video-participants" style="margin-top:10px;font-size:12px;color:var(--muted);"></div>
       </div>
     </div>
+    <video id="web-relay-cap" autoplay playsinline webkit-playsinline muted style="position:fixed;width:1px;height:1px;opacity:0.01;pointer-events:none;left:-20px;top:-20px;"></video>
 
     <!-- Fallback Domains, Privacy & Account Pane -->
     <div id="pane-domains" class="hidden">
@@ -205,6 +211,9 @@ const state = {
   autoCleanMinutes: Math.max(0, parseInt(localStorage.getItem('hc_autoclean_min') || '0', 10) || 0),
   ramMessagesByRoom: {},
   aesKey: null,
+  legacyAesKey: null,
+  mediaUrlCache: new Map(),
+  mediaUrlPending: new Map(),
   rooms: [],
   activeRoomId: 'channel-family',
   tombstonesByRoom: {},
@@ -217,10 +226,11 @@ const state = {
   localStream: null,
   localStreamPromise: null,
   videoSyncChain: Promise.resolve(),
-  peers: new Map(), // peerId -> { pc, pendingIce, stream, streamVersion, makingOffer, iceRestartAttempted, connText, joinedAt, fallbackFrame, fallbackAt }
+  peers: new Map(), // peerId -> { pc, pendingIce, stream, streamVersion, makingOffer, iceRestartAttempted, connText, joinedAt, serverJoinedAt, createdAt, recoverySent }
   earlyIceByPeer: new Map(),
   fallbackFramesByPeer: new Map(),
   relayTimer: null,
+  watchdogTimer: null,
   relayCanvas: null,
   relayVideoEl: null,
   relayAudioCtx: null,
@@ -329,7 +339,296 @@ async function decryptMsg(ct, iv) {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBytes(iv) }, state.aesKey, b64ToBytes(ct));
     return new TextDecoder().decode(plain);
   } catch (e) {
+    if (state.legacyAesKey) {
+      try {
+        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBytes(iv) }, state.legacyAesKey, b64ToBytes(ct));
+        return new TextDecoder().decode(plain);
+      } catch (e2) {}
+    }
     return '[加密消息]';
+  }
+}
+
+function inferWebMimeType(fileName, rawMime) {
+  const clean = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (clean && clean !== 'application/octet-stream' && clean !== 'binary/octet-stream') return clean;
+  const ext = ((fileName || '').split('.').pop() || '').toLowerCase();
+  const map = {
+    mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
+    '3gp': 'video/3gpp', '3gpp': 'video/3gpp', mkv: 'video/x-matroska', avi: 'video/x-msvideo',
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif',
+    m4a: 'audio/mp4', aac: 'audio/aac', mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', flac: 'audio/flac',
+    pdf: 'application/pdf'
+  };
+  return map[ext] || clean || 'application/octet-stream';
+}
+
+function isVideoMediaWeb(mime, fileName) {
+  return inferWebMimeType(fileName, mime).indexOf('video/') === 0;
+}
+
+function isAudioMediaWeb(mime, fileName) {
+  return inferWebMimeType(fileName, mime).indexOf('audio/') === 0;
+}
+
+function isImageMediaWeb(mime, fileName) {
+  return inferWebMimeType(fileName, mime).indexOf('image/') === 0;
+}
+
+async function encryptMediaBytesWeb(plainU8) {
+  if (!state.aesKey) throw new Error('尚未建立家庭加密会话');
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ctBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, state.aesKey, plainU8);
+  const ctU8 = new Uint8Array(ctBuf);
+  const combined = new Uint8Array(1 + iv.length + ctU8.length);
+  combined[0] = iv.length;
+  combined.set(iv, 1);
+  combined.set(ctU8, 1 + iv.length);
+  return combined;
+}
+
+async function decryptMediaBytesWeb(encU8) {
+  if (!state.aesKey) throw new Error('缺少家庭解密密钥');
+  if (!encU8 || encU8.length <= 13) throw new Error('加密媒体格式无效');
+  const ivLen = encU8[0];
+  if (ivLen < 12 || ivLen > 16 || encU8.length <= 1 + ivLen) throw new Error('加密媒体 IV 无效');
+  const iv = encU8.slice(1, 1 + ivLen);
+  const ct = encU8.slice(1 + ivLen);
+  try {
+    const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, state.aesKey, ct);
+    return new Uint8Array(plainBuf);
+  } catch (err) {
+    if (state.legacyAesKey) {
+      const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, state.legacyAesKey, ct);
+      return new Uint8Array(plainBuf);
+    }
+    throw err;
+  }
+}
+
+async function fetchDecryptedMediaBlobUrl(roomId, mediaId, mimeType) {
+  if (state.mediaUrlCache.has(mediaId)) return state.mediaUrlCache.get(mediaId);
+  if (state.mediaUrlPending.has(mediaId)) return state.mediaUrlPending.get(mediaId);
+  const p = (async () => {
+    const res = await api('/api/v1/rooms/' + encodeURIComponent(roomId) + '/media/' + encodeURIComponent(mediaId));
+    if (!res.ok) throw new Error('下载加密媒体失败');
+    const encBuf = new Uint8Array(await res.arrayBuffer());
+    const plainU8 = await decryptMediaBytesWeb(encBuf);
+    const blob = new Blob([plainU8], { type: mimeType || 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    state.mediaUrlCache.set(mediaId, url);
+    return url;
+  })();
+  state.mediaUrlPending.set(mediaId, p);
+  try {
+    return await p;
+  } finally {
+    state.mediaUrlPending.delete(mediaId);
+  }
+}
+
+function setWebMediaStatus(msg) {
+  const el = document.getElementById('media-status');
+  if (!el) return;
+  if (!msg) {
+    el.textContent = '';
+    el.classList.add('hidden');
+  } else {
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+}
+
+async function compressImageToU8Web(file) {
+  const bitmapUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('无法解析图片'));
+      i.src = bitmapUrl;
+    });
+    const maxEdge = 1440;
+    const scale = Math.min(maxEdge / Math.max(img.width, 1), maxEdge / Math.max(img.height, 1), 1);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('画布初始化失败');
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+    if (!blob) throw new Error('图片压缩失败');
+    return { u8: new Uint8Array(await blob.arrayBuffer()), mimeType: 'image/jpeg', fileName: (file.name || 'photo').replace(/\.[^.]+$/, '') + '.jpg' };
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+}
+
+async function compressVideoIfNeededWeb(file) {
+  const origMime = inferWebMimeType(file.name, file.type);
+  const rawU8 = new Uint8Array(await file.arrayBuffer());
+  if (file.size <= 12 * 1024 * 1024 && (origMime === 'video/mp4' || origMime === 'video/quicktime' || origMime === 'video/webm')) {
+    return { u8: rawU8, mimeType: origMime, fileName: file.name || 'video.mp4' };
+  }
+  if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) {
+    return { u8: rawU8, mimeType: origMime, fileName: file.name || 'video.mp4' };
+  }
+  const preferredMime = ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'].find(m => {
+    try { return MediaRecorder.isTypeSupported(m); } catch (e) { return false; }
+  });
+  if (!preferredMime) {
+    return { u8: rawU8, mimeType: origMime, fileName: file.name || 'video.mp4' };
+  }
+  const url = URL.createObjectURL(file);
+  const v = document.createElement('video');
+  v.muted = true;
+  v.playsInline = true;
+  v.preload = 'auto';
+  v.src = url;
+  try {
+    await new Promise((resolve, reject) => {
+      v.onloadedmetadata = resolve;
+      v.onerror = () => reject(new Error('load error'));
+      setTimeout(() => reject(new Error('timeout')), 8000);
+    });
+    const dur = (v.duration && isFinite(v.duration) && v.duration > 0) ? v.duration : 15;
+    if (dur > 90) {
+      return { u8: rawU8, mimeType: origMime, fileName: file.name || 'video.mp4' };
+    }
+    const maxEdge = 720;
+    const scale = Math.min(maxEdge / Math.max(v.videoWidth || 720, 1), maxEdge / Math.max(v.videoHeight || 720, 1), 1);
+    const w = Math.max(2, Math.round(((v.videoWidth || 640) * scale) / 2) * 2);
+    const h = Math.max(2, Math.round(((v.videoHeight || 480) * scale) / 2) * 2);
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    const stream = canvas.captureStream(24);
+    try {
+      const capStream = v.captureStream ? v.captureStream() : (v.mozCaptureStream ? v.mozCaptureStream() : null);
+      if (capStream) capStream.getAudioTracks().forEach(t => stream.addTrack(t));
+    } catch (e) {}
+    const targetBps = Math.min(1100000, Math.max(380000, Math.floor((11 * 1024 * 1024 * 8) / Math.max(dur, 1))));
+    const chunks = [];
+    const rec = new MediaRecorder(stream, { mimeType: preferredMime, videoBitsPerSecond: targetBps });
+    rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+    const stopped = new Promise(res => { rec.onstop = res; });
+    rec.start(400);
+    await v.play();
+    let raf = 0;
+    const draw = () => {
+      if (v.paused || v.ended) return;
+      ctx.drawImage(v, 0, 0, w, h);
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    await new Promise(res => {
+      v.onended = res;
+      const pctTimer = setInterval(() => {
+        if (dur > 0) {
+          const pct = Math.min(99, Math.round((v.currentTime / dur) * 100));
+          setWebMediaStatus('正在压缩视频 ' + pct + '%...');
+        }
+      }, 350);
+      v.addEventListener('ended', () => clearInterval(pctTimer), { once: true });
+    });
+    cancelAnimationFrame(raf);
+    rec.stop();
+    await stopped;
+    const outMime = preferredMime.indexOf('mp4') >= 0 ? 'video/mp4' : 'video/webm';
+    const outBlob = new Blob(chunks, { type: outMime });
+    if (outBlob.size > 0 && outBlob.size < file.size) {
+      const ext = outMime === 'video/mp4' ? '.mp4' : '.webm';
+      const baseName = (file.name || 'video').replace(/\.[^.]+$/, '');
+      return { u8: new Uint8Array(await outBlob.arrayBuffer()), mimeType: outMime, fileName: baseName + ext };
+    }
+  } catch (e) {
+  } finally {
+    try { v.pause(); } catch (e) {}
+    URL.revokeObjectURL(url);
+  }
+  return { u8: rawU8, mimeType: origMime, fileName: file.name || 'video.mp4' };
+}
+
+async function handleWebMediaSelect(inp) {
+  const file = inp && inp.files && inp.files[0];
+  if (inp) inp.value = '';
+  if (!file) return;
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    setWebMediaStatus('连接已断开，请重连后再发送媒体');
+    setTimeout(() => setWebMediaStatus(''), 2500);
+    return;
+  }
+  try {
+    const inferredMime = inferWebMimeType(file.name, file.type);
+    const activeRoom = getActiveRoom();
+    const roomId = activeRoom ? activeRoom.id : state.activeRoomId;
+    if (isImageMediaWeb(inferredMime, file.name)) {
+      setWebMediaStatus('正在压缩并加密图片...');
+      const img = await compressImageToU8Web(file);
+      const encU8 = await encryptMediaBytesWeb(img.u8);
+      setWebMediaStatus('正在上传加密图片...');
+      const upRes = await api('/api/v1/rooms/' + encodeURIComponent(roomId) + '/media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: encU8
+      });
+      if (!upRes.ok) throw new Error('上传加密图片失败');
+      const uploaded = await upRes.json();
+      const ref = '__HEARTH_MEDIA_IMAGE__:' + uploaded.mediaId + ';image/jpeg|';
+      const enc = await encryptMsg(ref);
+      state.ws.send(JSON.stringify({
+        type: 'send_message',
+        roomId,
+        ciphertext: enc.ciphertext,
+        iv: enc.iv,
+        clientMessageId: 'web-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
+      }));
+      setWebMediaStatus('');
+      return;
+    }
+
+    let plainU8;
+    let finalMime = inferredMime;
+    let finalName = file.name || 'shared_file';
+    if (isVideoMediaWeb(inferredMime, finalName)) {
+      setWebMediaStatus('正在检查并压缩视频...');
+      const comp = await compressVideoIfNeededWeb(file);
+      plainU8 = comp.u8;
+      finalMime = comp.mimeType;
+      finalName = comp.fileName;
+    } else {
+      setWebMediaStatus('正在读取并加密文件...');
+      plainU8 = new Uint8Array(await file.arrayBuffer());
+    }
+    if (plainU8.length > 96 * 1024 * 1024) {
+      throw new Error('文件超过 96MB 加密传输上限');
+    }
+    const mbLabel = (plainU8.length / (1024 * 1024)).toFixed(1);
+    setWebMediaStatus('正在端到端加密上传 (' + mbLabel + 'MB)...');
+    const encU8 = await encryptMediaBytesWeb(plainU8);
+    const upRes = await api('/api/v1/rooms/' + encodeURIComponent(roomId) + '/media', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: encU8
+    });
+    if (!upRes.ok) throw new Error('上传加密媒体失败');
+    const uploaded = await upRes.json();
+    const safeMime = finalMime.replace(/[;|]/g, '_');
+    const safeName = finalName.replace(/[;|]/g, '_');
+    const ref = '__HEARTH_MEDIA_FILE__:' + uploaded.mediaId + ';' + safeMime + ';' + plainU8.length + ';' + safeName + '|';
+    const enc = await encryptMsg(ref);
+    state.ws.send(JSON.stringify({
+      type: 'send_message',
+      roomId,
+      ciphertext: enc.ciphertext,
+      iv: enc.iv,
+      clientMessageId: 'web-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
+    }));
+    setWebMediaStatus('');
+  } catch (err) {
+    setWebMediaStatus('发送失败：' + (err && err.message ? err.message : '请重试'));
+    setTimeout(() => setWebMediaStatus(''), 3500);
   }
 }
 
@@ -425,6 +724,11 @@ function clearAllBrowserChatHistory() {
 function clearAuthStorage() {
   ['hc_token', 'hc_user', 'hc_familyId', 'hc_cipher'].forEach(k => localStorage.removeItem(k));
   state.ramMessagesByRoom = {};
+  if (state.mediaUrlCache) {
+    state.mediaUrlCache.forEach(u => { try { URL.revokeObjectURL(u); } catch (e) {} });
+    state.mediaUrlCache.clear();
+  }
+  if (state.mediaUrlPending) state.mediaUrlPending.clear();
   if (state.memoryOnlyChat) {
     clearLocalDistStorageAll();
   }
@@ -568,6 +872,7 @@ async function enterWorkspace() {
   }
   try {
     state.aesKey = await deriveFamilyAesKey(state.cipherKeyRaw, state.familyId);
+    state.legacyAesKey = state.familyId ? await deriveFamilyAesKey(state.cipherKeyRaw, '') : null;
     const infoRes = await fetch('/api/v1/info');
     if (infoRes.ok) {
       const info = await infoRes.json();
@@ -814,13 +1119,152 @@ async function appendMessageBubble(m) {
   meta.className = 'meta';
   meta.textContent = m.senderName + ' · ' + new Date(m.createdAt).toLocaleTimeString();
   const body = document.createElement('div');
-  if (plain.startsWith('__HEARTH_MEDIA_FILE__:')) {
-    const header = plain.slice('__HEARTH_MEDIA_FILE__:'.length).split('|')[0] || '';
+  const activeRoom = getActiveRoom();
+  const allowDownload = Boolean(activeRoom && activeRoom.isPrivate && !isDmRoomId(activeRoom.id));
+
+  if (plain.startsWith('__HEARTH_MEDIA_IMAGE__:')) {
+    const rest = plain.slice('__HEARTH_MEDIA_IMAGE__:'.length);
+    const pipeIdx = rest.indexOf('|');
+    const header = pipeIdx >= 0 ? rest.slice(0, pipeIdx) : rest;
+    const caption = pipeIdx >= 0 ? rest.slice(pipeIdx + 1).trim() : '';
+    const semiIdx = header.indexOf(';');
+    const mediaId = (semiIdx >= 0 ? header.slice(0, semiIdx) : header).trim();
+    const mimeType = (semiIdx >= 0 ? header.slice(semiIdx + 1) : 'image/jpeg').trim() || 'image/jpeg';
+    const statusSpan = document.createElement('div');
+    statusSpan.style.cssText = 'font-size:12px;color:var(--muted);';
+    statusSpan.textContent = '图片解密加载中...';
+    body.appendChild(statusSpan);
+    fetchDecryptedMediaBlobUrl(m.roomId, mediaId, mimeType).then(url => {
+      statusSpan.remove();
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = '加密图片';
+      img.draggable = allowDownload;
+      img.style.cssText = 'max-width:240px;max-height:220px;border-radius:8px;display:block;object-fit:cover;';
+      body.insertBefore(img, body.firstChild);
+    }).catch(() => {
+      statusSpan.textContent = '[图片加载失败或已清理]';
+    });
+    if (caption) {
+      const capEl = document.createElement('div');
+      capEl.style.marginTop = '4px';
+      capEl.textContent = caption;
+      body.appendChild(capEl);
+    }
+  } else if (plain.startsWith('__HEARTH_MEDIA_VOICE__:')) {
+    const rest = plain.slice('__HEARTH_MEDIA_VOICE__:'.length);
+    const parts = rest.split(':');
+    const mediaId = (parts[0] || '').trim();
+    const secs = parseInt(parts[1] || '3', 10) || 3;
+    const playBtn = document.createElement('button');
+    playBtn.className = 'btn-mini';
+    playBtn.textContent = '播放语音 ' + secs + 's';
+    let playingAudio = null;
+    playBtn.onclick = async () => {
+      if (playingAudio) {
+        playingAudio.pause();
+        playingAudio = null;
+        playBtn.textContent = '播放语音 ' + secs + 's';
+        return;
+      }
+      playBtn.textContent = '加载中...';
+      try {
+        const url = await fetchDecryptedMediaBlobUrl(m.roomId, mediaId, 'audio/mp4');
+        const audio = new Audio(url);
+        playingAudio = audio;
+        audio.onended = () => { playingAudio = null; playBtn.textContent = '播放语音 ' + secs + 's'; };
+        audio.onerror = () => { playingAudio = null; playBtn.textContent = '播放失败'; };
+        await audio.play();
+        playBtn.textContent = '播放中...';
+      } catch (e) {
+        playBtn.textContent = '语音加载失败';
+      }
+    };
+    body.appendChild(playBtn);
+  } else if (plain.startsWith('__HEARTH_MEDIA_FILE__:')) {
+    const rest = plain.slice('__HEARTH_MEDIA_FILE__:'.length);
+    const pipeIdx = rest.indexOf('|');
+    const header = pipeIdx >= 0 ? rest.slice(0, pipeIdx) : rest;
+    const caption = pipeIdx >= 0 ? rest.slice(pipeIdx + 1).trim() : '';
     const parts = header.split(';');
-    const fileName = parts[3] || '媒体文件';
-    body.textContent = '[共享媒体/文件: ' + fileName + ' · 已禁止下载，请用客户端预览]';
+    const mediaId = (parts[0] || '').trim();
+    const rawMime = (parts[1] || '').trim();
+    const sizeBytes = parseInt(parts[2] || '0', 10) || 0;
+    const fileName = (parts[3] || '媒体文件').trim();
+    const mimeType = inferWebMimeType(fileName, rawMime);
+    const isVid = isVideoMediaWeb(mimeType, fileName);
+    const isAud = isAudioMediaWeb(mimeType, fileName);
+    const mbLabel = sizeBytes > 0 ? (sizeBytes < 1048576 ? (sizeBytes / 1024).toFixed(1) + ' KB' : (sizeBytes / 1048576).toFixed(2) + ' MB') : '';
+
+    if (isVid) {
+      const vWrap = document.createElement('div');
+      vWrap.style.cssText = 'position:relative;margin-bottom:6px;background:#0f172a;border-radius:8px;overflow:hidden;';
+      const st = document.createElement('div');
+      st.style.cssText = 'padding:12px;font-size:12px;color:#cbd5e1;text-align:center;';
+      st.textContent = '正在解密加载视频...';
+      const vEl = document.createElement('video');
+      vEl.controls = true;
+      vEl.playsInline = true;
+      vEl.setAttribute('webkit-playsinline', '');
+      vEl.preload = 'metadata';
+      if (!allowDownload) vEl.setAttribute('controlsList', 'nodownload');
+      vEl.style.cssText = 'width:100%;max-width:260px;max-height:220px;display:none;background:#000;';
+      vWrap.appendChild(st);
+      vWrap.appendChild(vEl);
+      body.appendChild(vWrap);
+      fetchDecryptedMediaBlobUrl(m.roomId, mediaId, mimeType).then(url => {
+        st.style.display = 'none';
+        vEl.src = url;
+        vEl.style.display = 'block';
+        vEl.load();
+      }).catch(() => {
+        st.textContent = '视频解密加载失败或已清理';
+      });
+    } else if (isAud) {
+      const aEl = document.createElement('audio');
+      aEl.controls = true;
+      if (!allowDownload) aEl.setAttribute('controlsList', 'nodownload');
+      aEl.style.cssText = 'max-width:240px;display:block;margin-bottom:6px;';
+      body.appendChild(aEl);
+      fetchDecryptedMediaBlobUrl(m.roomId, mediaId, mimeType).then(url => {
+        aEl.src = url;
+      }).catch(() => {});
+    }
+
+    const infoLine = document.createElement('div');
+    infoLine.style.cssText = 'font-size:12px;color:var(--muted);';
+    infoLine.textContent = fileName + (mbLabel ? ' (' + mbLabel + ')' : '') + (allowDownload ? '' : ' · 禁止下载');
+    body.appendChild(infoLine);
+
+    if (allowDownload) {
+      const dlBtn = document.createElement('button');
+      dlBtn.className = 'btn-mini';
+      dlBtn.style.marginTop = '4px';
+      dlBtn.textContent = '保存文件';
+      dlBtn.onclick = async () => {
+        dlBtn.textContent = '解密下载中...';
+        try {
+          const url = await fetchDecryptedMediaBlobUrl(m.roomId, mediaId, mimeType);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          a.click();
+          dlBtn.textContent = '保存文件';
+        } catch (e) {
+          dlBtn.textContent = '下载失败';
+        }
+      };
+      body.appendChild(dlBtn);
+    }
+
+    if (caption) {
+      const capEl = document.createElement('div');
+      capEl.style.marginTop = '4px';
+      capEl.textContent = caption;
+      body.appendChild(capEl);
+    }
   } else {
-    body.textContent = plain.startsWith('__HEARTH_') ? '[图片/语音多媒体消息 · 已禁止下载，请用客户端查看]' : plain;
+    body.textContent = plain;
   }
   div.appendChild(meta); div.appendChild(body);
   box.appendChild(div);
@@ -1066,11 +1510,21 @@ function toggleCam() {
   renderVideoGrid();
 }
 
-function createPeerEntry(peerId) {
+function createPeerEntry(peerId, serverJoinedAt) {
   if (state.peers.has(peerId)) return state.peers.get(peerId);
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }, { urls: 'stun:stun.miwifi.com:3478' }, { urls: 'stun:stun.qq.com:3478' }, { urls: 'stun:stun.l.google.com:19302' }] });
+  const pc = new RTCPeerConnection({
+    iceServers: [
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:stun.miwifi.com:3478' },
+      { urls: 'stun:stun.qq.com:3478' },
+      { urls: 'stun:stun.l.google.com:19302' }
+    ],
+    bundlePolicy: 'max-bundle',
+    rtcpMuxPolicy: 'require'
+  });
   const early = state.earlyIceByPeer.get(peerId) || [];
   state.earlyIceByPeer.delete(peerId);
+  const now = Date.now();
   const entry = {
     pc,
     pendingIce: early.slice(),
@@ -1079,7 +1533,10 @@ function createPeerEntry(peerId) {
     makingOffer: false,
     iceRestartAttempted: false,
     connText: '连接中...',
-    joinedAt: Date.now()
+    joinedAt: now,
+    createdAt: now,
+    serverJoinedAt: serverJoinedAt || 0,
+    recoverySent: false
   };
   let hasAudio = false;
   let hasVideo = false;
@@ -1105,7 +1562,6 @@ function createPeerEntry(peerId) {
         changed = true;
       }
       t.onunmute = () => {
-        entry.stream = new MediaStream(entry.stream.getTracks());
         entry.streamVersion++;
         renderVideoGrid();
       };
@@ -1115,7 +1571,6 @@ function createPeerEntry(peerId) {
     }
     addTrack(e.track);
     if (changed) {
-      entry.stream = new MediaStream(entry.stream.getTracks());
       entry.streamVersion++;
     }
     renderVideoGrid();
@@ -1166,19 +1621,34 @@ function syncMeshPeers() {
   state.videoSyncChain = state.videoSyncChain.then(async () => {
     if (!state.joinedVideo || !state.user) return;
     await ensureWebLocalStream();
-    const activeIds = new Set(state.roomParticipants.map(p => p.memberId));
+    const byId = new Map();
+    state.roomParticipants.forEach(p => byId.set(p.memberId, p));
     for (const [pid, entry] of state.peers.entries()) {
-      if (!activeIds.has(pid)) {
+      const p = byId.get(pid);
+      const joinedChanged = Boolean(p && p.joinedAt && entry.serverJoinedAt && p.joinedAt !== entry.serverJoinedAt);
+      if (!p || joinedChanged) {
         try { entry.pc.close(); } catch(e){}
         state.peers.delete(pid);
         state.earlyIceByPeer.delete(pid);
         state.fallbackFramesByPeer.delete(pid);
       }
     }
+    const now = Date.now();
     for (const p of state.roomParticipants) {
       if (p.memberId === state.user.id) continue;
-      if (!state.peers.has(p.memberId) && state.user.id < p.memberId) {
-        const entry = createPeerEntry(p.memberId);
+      let existing = state.peers.get(p.memberId);
+      const shouldInitiate = !existing && state.user.id < p.memberId;
+      const shouldRecover = Boolean(
+        existing &&
+        state.user.id > p.memberId &&
+        !existing.recoverySent &&
+        now - existing.createdAt > 2400 &&
+        existing.pc.signalingState === 'stable' &&
+        !existing.pc.remoteDescription
+      );
+      if (shouldInitiate || shouldRecover) {
+        const entry = existing || createPeerEntry(p.memberId, p.joinedAt || 0);
+        if (shouldRecover) entry.recoverySent = true;
         try {
           entry.makingOffer = true;
           const offer = await entry.pc.createOffer();
@@ -1209,7 +1679,9 @@ function handleMeshOffer(f) {
   state.videoSyncChain = state.videoSyncChain.then(async () => {
     if (!state.joinedVideo || !state.user) return;
     await ensureWebLocalStream();
-    const entry = createPeerEntry(f.fromMemberId);
+    const pInfo = state.roomParticipants.find(x => x.memberId === f.fromMemberId);
+    const entry = createPeerEntry(f.fromMemberId, pInfo ? pInfo.joinedAt : 0);
+    if (pInfo && pInfo.joinedAt && !entry.serverJoinedAt) entry.serverJoinedAt = pInfo.joinedAt;
     const polite = state.user.id < f.fromMemberId;
     const collision = entry.makingOffer || entry.pc.signalingState !== 'stable';
     if (collision) {
@@ -1258,6 +1730,7 @@ function startWebRelayPump() {
     if (!state.localStream || state.camOff || state.localStream.getVideoTracks().length === 0) return;
     if (state.ws.bufferedAmount > 163840) return;
     const needPeers = [];
+    const now = Date.now();
     state.roomParticipants.forEach(p => {
       if (!state.user || p.memberId === state.user.id) return;
       const entry = state.peers.get(p.memberId);
@@ -1265,20 +1738,26 @@ function startWebRelayPump() {
       const tile = grid ? Array.from(grid.children).find(el => el.dataset && el.dataset.tileId === p.memberId) : null;
       const v = tile ? tile.querySelector('video') : null;
       const nativeReady = Boolean(v && v.videoWidth > 0 && entry && (entry.pc.iceConnectionState === 'connected' || entry.pc.iceConnectionState === 'completed'));
-      const stalled = !entry || entry.pc.iceConnectionState === 'failed' || entry.pc.iceConnectionState === 'disconnected' || (Date.now() - (entry.joinedAt || 0) > 4000);
+      const stalled = !entry || entry.pc.iceConnectionState === 'failed' || entry.pc.iceConnectionState === 'disconnected' || (now - (entry.joinedAt || 0) > 2400);
       if (!nativeReady && stalled) needPeers.push(p.memberId);
     });
     if (!needPeers.length) return;
-    if (!state.relayVideoEl) {
-      state.relayVideoEl = document.createElement('video');
-      state.relayVideoEl.muted = true;
-      state.relayVideoEl.playsInline = true;
+    const grid = document.getElementById('video-grid');
+    const localTile = grid ? Array.from(grid.children).find(el => el.dataset && el.dataset.tileId === '__local__') : null;
+    const visibleLocalV = localTile ? localTile.querySelector('video') : null;
+    let sourceV = (visibleLocalV && visibleLocalV.videoWidth > 0) ? visibleLocalV : null;
+    if (!sourceV) {
+      const capEl = document.getElementById('web-relay-cap') || state.relayVideoEl;
+      if (capEl) {
+        state.relayVideoEl = capEl;
+        if (capEl.srcObject !== state.localStream) {
+          capEl.srcObject = state.localStream;
+          capEl.play().catch(() => {});
+        }
+        if (capEl.videoWidth > 0) sourceV = capEl;
+      }
     }
-    if (state.relayVideoEl.srcObject !== state.localStream) {
-      state.relayVideoEl.srcObject = state.localStream;
-      state.relayVideoEl.play().catch(() => {});
-    }
-    if (!state.relayVideoEl.videoWidth) return;
+    if (!sourceV) return;
     if (!state.relayCanvas) {
       state.relayCanvas = document.createElement('canvas');
       state.relayCanvas.width = 320;
@@ -1286,7 +1765,7 @@ function startWebRelayPump() {
     }
     const ctx = state.relayCanvas.getContext('2d');
     if (!ctx) return;
-    ctx.drawImage(state.relayVideoEl, 0, 0, 320, 240);
+    ctx.drawImage(sourceV, 0, 0, 320, 240);
     const dataUrl = state.relayCanvas.toDataURL('image/jpeg', 0.48);
     needPeers.forEach(pid => {
       if (state.ws && state.ws.readyState === WebSocket.OPEN) {
@@ -1294,12 +1773,26 @@ function startWebRelayPump() {
       }
     });
   }, 190);
+  state.watchdogTimer = setInterval(() => {
+    if (!state.joinedVideo) return;
+    const grid = document.getElementById('video-grid');
+    if (grid) {
+      Array.from(grid.querySelectorAll('video')).forEach(v => {
+        if (v.srcObject && v.videoWidth === 0) playWebTileVideo(v);
+      });
+    }
+    syncMeshPeers();
+  }, 1000);
 }
 
 function stopWebRelayPump() {
   if (state.relayTimer) {
     clearInterval(state.relayTimer);
     state.relayTimer = null;
+  }
+  if (state.watchdogTimer) {
+    clearInterval(state.watchdogTimer);
+    state.watchdogTimer = null;
   }
   if (state.relayVideoEl) {
     state.relayVideoEl.srcObject = null;
