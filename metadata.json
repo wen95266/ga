@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix ok家庭聊天",
+  "description": "HearthChat 单端一体化 Kotlin 家庭私密聊天工程与 GitHub Actions 自动打包工作流工作台（支持 tsnet 组网、多人视频通话、个人 AI 工坊与授权自建主备节点管理）",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

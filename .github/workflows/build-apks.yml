@@ -1,0 +1,423 @@
+name: Build HearthChat Unified APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      bump_type:
+        description: '自动版本递增方式 (patch / minor / major)'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      custom_version:
+        description: '可选：手动指定版本号（如 2.0.0，留空则自动叠加）'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+    working-directory: kotlin-family-chat
+
+jobs:
+  prepare-version:
+    name: Resolve & Auto-Bump Version
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.calc.outputs.version_name }}
+      version_code: ${{ steps.calc.outputs.version_code }}
+      tag_name: ${{ steps.calc.outputs.tag_name }}
+      should_release: ${{ steps.calc.outputs.should_release }}
+    steps:
+      - name: Checkout repository with tags
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Calculate Next Version Name & Version Code
+        id: calc
+        env:
+          INPUT_BUMP_TYPE: ${{ inputs.bump_type }}
+          INPUT_CUSTOM_VERSION: ${{ inputs.custom_version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          git fetch --tags --force >/dev/null 2>&1 || true
+
+          BASE_VER=$(grep -Eo '"[0-9]+\.[0-9]+\.[0-9]+"' admin-app/build.gradle.kts | head -n 1 | tr -d '"' || true)
+          BASE_VER="${BASE_VER:-2.0.0}"
+
+          LATEST_TAG=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_TAG" ]; then
+            CURRENT_VER=$(printf '%s\n%s\n' "$BASE_VER" "$LATEST_TAG" | sort -V | tail -n 1)
+          else
+            CURRENT_VER="$BASE_VER"
+          fi
+
+          IFS='.' read -r CUR_MAJOR CUR_MINOR CUR_PATCH <<< "$CURRENT_VER"
+
+          parse_semver_code() {
+            local ver="$1"
+            if [[ "$ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+              local maj=$((10#${BASH_REMATCH[1]}))
+              local min=$((10#${BASH_REMATCH[2]}))
+              local pat=$((10#${BASH_REMATCH[3]}))
+              echo $((maj * 100000 + min * 1000 + pat))
+            else
+              echo $((200000 + ${RUN_NUMBER:-1}))
+            fi
+          }
+
+          if [ "$REF_TYPE" = "tag" ] && [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            VERSION_NAME="${REF_NAME#v}"
+            TAG_NAME="$REF_NAME"
+            VERSION_CODE=$(parse_semver_code "$VERSION_NAME")
+            SHOULD_RELEASE="true"
+          elif [ -n "${INPUT_CUSTOM_VERSION:-}" ]; then
+            CLEAN_CUSTOM="${INPUT_CUSTOM_VERSION#v}"
+            if ! [[ "$CLEAN_CUSTOM" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid custom_version: $INPUT_CUSTOM_VERSION (expected X.Y.Z)" >&2
+              exit 1
+            fi
+            VERSION_NAME="$CLEAN_CUSTOM"
+            TAG_NAME="v${VERSION_NAME}"
+            VERSION_CODE=$(parse_semver_code "$VERSION_NAME")
+            SHOULD_RELEASE="true"
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            NEXT_PATCH=$((10#$CUR_PATCH + 1))
+            VERSION_NAME="${CUR_MAJOR}.${CUR_MINOR}.${NEXT_PATCH}-pr.${RUN_NUMBER}"
+            VERSION_CODE=$((10#$CUR_MAJOR * 100000 + 10#$CUR_MINOR * 1000 + NEXT_PATCH))
+            TAG_NAME="v${CUR_MAJOR}.${CUR_MINOR}.${NEXT_PATCH}"
+            SHOULD_RELEASE="false"
+          else
+            BUMP_TYPE="${INPUT_BUMP_TYPE:-patch}"
+            case "$BUMP_TYPE" in
+              major)
+                NEXT_MAJOR=$((10#$CUR_MAJOR + 1))
+                NEXT_MINOR=0
+                NEXT_PATCH=0
+                ;;
+              minor)
+                NEXT_MAJOR=$((10#$CUR_MAJOR))
+                NEXT_MINOR=$((10#$CUR_MINOR + 1))
+                NEXT_PATCH=0
+                ;;
+              *)
+                NEXT_MAJOR=$((10#$CUR_MAJOR))
+                NEXT_MINOR=$((10#$CUR_MINOR))
+                NEXT_PATCH=$((10#$CUR_PATCH + 1))
+                ;;
+            esac
+
+            NEXT_VER="${NEXT_MAJOR}.${NEXT_MINOR}.${NEXT_PATCH}"
+            while git rev-parse -q --verify "refs/tags/v${NEXT_VER}" >/dev/null 2>&1; do
+              NEXT_PATCH=$((NEXT_PATCH + 1))
+              NEXT_VER="${NEXT_MAJOR}.${NEXT_MINOR}.${NEXT_PATCH}"
+            done
+
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$REF_NAME" = "main" ] || [ "$REF_NAME" = "master" ]; then
+              VERSION_NAME="$NEXT_VER"
+              TAG_NAME="v${NEXT_VER}"
+              SHOULD_RELEASE="true"
+            else
+              VERSION_NAME="${NEXT_VER}-dev.${RUN_NUMBER}"
+              TAG_NAME="v${NEXT_VER}"
+              SHOULD_RELEASE="false"
+            fi
+            VERSION_CODE=$((NEXT_MAJOR * 100000 + NEXT_MINOR * 1000 + NEXT_PATCH))
+          fi
+
+          echo "Resolved Version: ${VERSION_NAME} (versionCode=${VERSION_CODE}, tag=${TAG_NAME}, release=${SHOULD_RELEASE})"
+          {
+            echo "version_name=${VERSION_NAME}"
+            echo "version_code=${VERSION_CODE}"
+            echo "tag_name=${TAG_NAME}"
+            echo "should_release=${SHOULD_RELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+  build-native-sidecars:
+    name: Build Android Sidecars (tsnet + cloudflared arm64)
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARED_VERSION: "2025.2.1"
+      CLOUDFLARED_PATCH_REV: "android-dns-v4"
+      TAILSCALE_VERSION: "v1.78.1"
+      TSNET_PATCH_REV: "android-tsnet-v5"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Restore Cached libcloudflared.so
+        id: cloudflared-cache
+        uses: actions/cache@v5
+        with:
+          path: kotlin-family-chat/member-core/src/main/jniLibs/arm64-v8a/libcloudflared.so
+          key: hearthchat-libcloudflared-${{ env.CLOUDFLARED_VERSION }}-${{ env.CLOUDFLARED_PATCH_REV }}-${{ hashFiles('kotlin-family-chat/scripts/build-cloudflared-android.sh') }}
+
+      - name: Restore Cached libhearthtsnet.so
+        id: tsnet-cache
+        uses: actions/cache@v5
+        with:
+          path: kotlin-family-chat/member-core/src/main/jniLibs/arm64-v8a/libhearthtsnet.so
+          key: hearthchat-libhearthtsnet-${{ env.TAILSCALE_VERSION }}-${{ env.TSNET_PATCH_REV }}-${{ hashFiles('kotlin-family-chat/scripts/build-tsnet-android.sh') }}
+
+      - name: Set up Go Toolchain (1.23.x)
+        if: steps.cloudflared-cache.outputs.cache-hit != 'true' || steps.tsnet-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+
+      - name: Fetch & Build Android-DNS-Patched cloudflared
+        if: steps.cloudflared-cache.outputs.cache-hit != 'true'
+        env:
+          CLOUDFLARED_SRC_DIR: ${{ runner.temp }}/cloudflared-src
+        run: |
+          rm -rf "$CLOUDFLARED_SRC_DIR"
+          git clone --depth 1 --branch "${CLOUDFLARED_VERSION}" https://github.com/cloudflare/cloudflared.git "$CLOUDFLARED_SRC_DIR"
+          bash scripts/build-cloudflared-android.sh member-core/src/main/jniLibs/arm64-v8a/libcloudflared.so
+
+      - name: Build Android-DNS-Patched tsnet Sidecar
+        if: steps.tsnet-cache.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/build-tsnet-android.sh member-core/src/main/jniLibs/arm64-v8a/libhearthtsnet.so
+
+      - name: Verify Bundled Native Sidecar ELF Binaries
+        run: |
+          for bin in member-core/src/main/jniLibs/arm64-v8a/libcloudflared.so member-core/src/main/jniLibs/arm64-v8a/libhearthtsnet.so; do
+            chmod +x "$bin"
+            if ! head -c 4 "$bin" | grep -q $'\x7fELF'; then
+              echo "$bin is not a valid ELF binary" >&2
+              exit 1
+            fi
+            ls -lh "$bin"
+          done
+
+      - name: Upload Shared Native Sidecars Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: hearthchat-native-jnilibs
+          path: kotlin-family-chat/member-core/src/main/jniLibs/arm64-v8a/*.so
+          retention-days: 1
+
+  build-unified-apk:
+    name: Build Unified HearthChat APK (:admin-app)
+    needs: [ prepare-version, build-native-sidecars ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Download Shared Native Sidecars
+        uses: actions/download-artifact@v7
+        with:
+          name: hearthchat-native-jnilibs
+          path: kotlin-family-chat/member-core/src/main/jniLibs/arm64-v8a
+
+      - name: Ensure Executable Sidecars
+        run: |
+          chmod +x member-core/src/main/jniLibs/arm64-v8a/*.so
+          ls -lh member-core/src/main/jniLibs/arm64-v8a/
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android SDK 35 & Licenses
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            set +o pipefail
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            set -o pipefail
+            "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Cache Fallback Admin CI Keystore
+        uses: actions/cache@v5
+        with:
+          path: ~/.hearthchat-ci/admin-release.keystore
+          key: hearthchat-admin-ci-keystore-v1
+
+      - name: Build Admin Debug & Release APKs
+        env:
+          MANAGEMENT_PORTAL_URL: ${{ vars.MANAGEMENT_PORTAL_URL || secrets.MANAGEMENT_PORTAL_URL || 'https://v0v0.cc.cd' }}
+          APP_VERSION_CODE: ${{ needs.prepare-version.outputs.version_code }}
+          APP_VERSION_NAME: ${{ needs.prepare-version.outputs.version_name }}
+        run: |
+          gradle :admin-app:assembleDebug :admin-app:assembleRelease --no-daemon \
+            -PMANAGEMENT_PORTAL_URL="$MANAGEMENT_PORTAL_URL" \
+            -PAPP_VERSION_CODE="$APP_VERSION_CODE" \
+            -PAPP_VERSION_NAME="$APP_VERSION_NAME"
+
+      - name: Align & Sign Admin Release APK (V1+V2+V3)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          trap 'rm -f secret-release.keystore admin-app/build/outputs/apk/release/hearthchat-admin-aligned.apk' EXIT
+          ALIGNED_APK="admin-app/build/outputs/apk/release/hearthchat-admin-aligned.apk"
+          SIGNED_APK="admin-app/build/outputs/apk/release/hearthchat-admin-release.apk"
+          rm -f "$ALIGNED_APK" "$SIGNED_APK"
+
+          UNSIGNED_APK=$(find admin-app/build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' | head -n 1 || true)
+          if [ -z "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK=$(find admin-app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name 'hearthchat-*' | head -n 1 || true)
+          fi
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "Admin release APK not found" >&2
+            exit 1
+          fi
+
+          BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          if [ ! -x "$APKSIGNER" ]; then
+            echo "apksigner not found in ANDROID_HOME/build-tools" >&2
+            exit 1
+          fi
+
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            if [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ]; then
+              echo "::error::KEYSTORE_BASE64 is configured, but KEYSTORE_PASSWORD or KEY_ALIAS secret is missing." >&2
+              exit 1
+            fi
+            if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n[:space:]' | base64 -d > secret-release.keystore || [ ! -s secret-release.keystore ]; then
+              echo "::error::Failed to decode KEYSTORE_BASE64 into a valid keystore file." >&2
+              exit 1
+            fi
+            KS_PATH="secret-release.keystore"
+            KS_PASS=$(SECRET_IN="$KEYSTORE_PASSWORD" python3 -c 'import os; s = os.environ.get("SECRET_IN", ""); print(s.replace("\r", "").replace("\n", "").replace("\ufeff", "").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").replace("\u00a0", "").strip(), end="")')
+            KS_ALIAS=$(SECRET_IN="$KEY_ALIAS" python3 -c 'import os; s = os.environ.get("SECRET_IN", ""); print(s.replace("\r", "").replace("\n", "").replace("\ufeff", "").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").replace("\u00a0", "").strip(), end="")')
+            KS_KEY_PASS=$(SECRET_IN="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" python3 -c 'import os; s = os.environ.get("SECRET_IN", ""); print(s.replace("\r", "").replace("\n", "").replace("\ufeff", "").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").replace("\u00a0", "").strip(), end="")')
+            if [ -z "$KS_KEY_PASS" ]; then KS_KEY_PASS="$KS_PASS"; fi
+          else
+            KS_PATH="$HOME/.hearthchat-ci/admin-release.keystore"
+            KS_PASS="hearthchat-ci-keystore"
+            KS_ALIAS="hearthchat"
+            KS_KEY_PASS="hearthchat-ci-keystore"
+            if [ ! -f "$KS_PATH" ]; then
+              mkdir -p "$(dirname "$KS_PATH")"
+              keytool -genkeypair \
+                -keystore "$KS_PATH" \
+                -storetype PKCS12 \
+                -alias "$KS_ALIAS" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -storepass "$KS_PASS" \
+                -keypass "$KS_KEY_PASS" \
+                -dname "CN=HearthChat Admin, OU=FamilyChat, O=HearthChat, L=Home, S=Home, C=CN"
+            fi
+          fi
+
+          if [ -x "$ZIPALIGN" ]; then
+            "$ZIPALIGN" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          else
+            cp "$UNSIGNED_APK" "$ALIGNED_APK"
+          fi
+
+          export KS_PASS KS_KEY_PASS
+          "$APKSIGNER" sign \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --ks "$KS_PATH" \
+            --ks-pass "env:KS_PASS" \
+            --key-pass "env:KS_KEY_PASS" \
+            --ks-key-alias "$KS_ALIAS" \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+      - name: Stage & Verify Admin APKs
+        env:
+          VERSION_NAME: ${{ needs.prepare-version.outputs.version_name }}
+        run: |
+          mkdir -p dist-admin
+          BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+
+          DEBUG_APK=$(find admin-app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1 || true)
+          if [ -z "$DEBUG_APK" ]; then
+            echo "Admin debug APK not found" >&2
+            exit 1
+          fi
+          "$APKSIGNER" verify "$DEBUG_APK"
+          cp "$DEBUG_APK" "dist-admin/hearthchat-v${VERSION_NAME}-debug.apk"
+
+          SIGNED_APK="admin-app/build/outputs/apk/release/hearthchat-admin-release.apk"
+          "$APKSIGNER" verify "$SIGNED_APK"
+          cp "$SIGNED_APK" "dist-admin/hearthchat-v${VERSION_NAME}-release.apk"
+
+      - name: Upload Unified APK Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: hearthchat-apk
+          path: kotlin-family-chat/dist-admin/*.apk
+          retention-days: 30
+
+  publish-release:
+    name: Publish Unified APK to GitHub Release
+    needs: [ prepare-version, build-unified-apk ]
+    if: needs.prepare-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Unified APK Artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: hearthchat-apk
+          path: release-assets
+
+      - name: Publish Unified APK to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare-version.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
+          name: HearthChat ${{ needs.prepare-version.outputs.tag_name }}
+          generate_release_notes: true
+          files: release-assets/*.apk
+
+      - name: Write Direct APK Download Links to Summary
+        working-directory: ${{ github.workspace }}
+        env:
+          TAG_NAME: ${{ needs.prepare-version.outputs.tag_name }}
+          VERSION_CODE: ${{ needs.prepare-version.outputs.version_code }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "### HearthChat ${TAG_NAME} 统一端 APK 下载 (versionCode: ${VERSION_CODE})"
+            echo ""
+            echo "👉 https://github.com/${REPO}/releases/tag/${TAG_NAME}"
+            echo ""
+            for f in release-assets/*.apk; do
+              fname=$(basename "$f")
+              echo "- [${fname}](https://github.com/${REPO}/releases/download/${TAG_NAME}/${fname})"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,3 @@
+-keep class com.familychat.admin.** { *; }
+-keep class com.familychat.core.** { *; }
+-keep class com.familychat.shared.** { *; }

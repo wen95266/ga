@@ -1,0 +1,547 @@
+﻿2026-12-15T10:03:08.1010386Z Current runner version: '2.338.2'
+2026-12-15T10:03:08.1040772Z ##[group]Runner Image Provisioner
+2026-12-15T10:03:08.1041954Z Hosted Compute Agent
+2026-12-15T10:03:08.1042712Z Version: 20261111.635
+2026-12-15T10:03:08.1043512Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-15T10:03:08.1044491Z Build Date: 2026-11-11T01:49:01Z
+2026-12-15T10:03:08.1045322Z Worker ID: {8e513baa-79e2-4853-b43d-4bf82f9226eb}
+2026-12-15T10:03:08.1046232Z Region: southcentralus
+2026-12-15T10:03:08.1047057Z Cloud: Azure
+2026-12-15T10:03:08.1047711Z ##[endgroup]
+2026-12-15T10:03:08.1049732Z ##[group]Operating System
+2026-12-15T10:03:08.1050460Z Ubuntu
+2026-12-15T10:03:08.1051046Z 26.04.1
+2026-12-15T10:03:08.1051747Z LTS
+2026-12-15T10:03:08.1052337Z ##[endgroup]
+2026-12-15T10:03:08.1053037Z ##[group]Runner Image
+2026-12-15T10:03:08.1053788Z Image: ubuntu-26.04
+2026-12-15T10:03:08.1054515Z Version: 20261129.15.1
+2026-12-15T10:03:08.1056086Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-15T10:03:08.1058505Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-15T10:03:08.1059782Z ##[endgroup]
+2026-12-15T10:03:08.1061243Z ##[group]GITHUB_TOKEN Permissions
+2026-12-15T10:03:08.1079393Z Contents: write
+2026-12-15T10:03:08.1080164Z Metadata: read
+2026-12-15T10:03:08.1080987Z ##[endgroup]
+2026-12-15T10:03:08.1083502Z Secret source: Actions
+2026-12-15T10:03:08.1084693Z Cache mode: write
+2026-12-15T10:03:08.1085814Z Prepare workflow directory
+2026-12-15T10:03:08.1753294Z Prepare all required actions
+2026-12-15T10:03:08.1940817Z Getting action download info
+2026-12-15T10:03:08.6351809Z Download action repository 'actions/checkout@v6' (SHA:d23441a48e516b6c34aea4fa41551a30e30af803)
+2026-12-15T10:03:08.7417560Z Download action repository 'actions/download-artifact@v7' (SHA:37930b1c2abaa49bbe596cd826c3c89aef350131)
+2026-12-15T10:03:09.2541217Z Download action repository 'actions/setup-java@v5' (SHA:b6effb05e454b25005698d916606bdc6ffcbf961)
+2026-12-15T10:03:09.8608874Z Download action repository 'gradle/actions@v5' (SHA:0723195856401067f7a2779048b490ace7a47d7c)
+2026-12-15T10:03:11.8803862Z Download action repository 'actions/cache@v5' (SHA:caa296126883cff596d87d8935842f9db880ef25)
+2026-12-15T10:03:12.0833935Z Download action repository 'actions/upload-artifact@v6' (SHA:b7c566a772e6b6bfb58ed0dc250532a479d7789f)
+2026-12-15T10:03:12.3917294Z Complete job name: Build Member Node APK (:member-app)
+2026-12-15T10:03:12.4761642Z ##[group]Run actions/checkout@v6
+2026-12-15T10:03:12.4762143Z with:
+2026-12-15T10:03:12.4762330Z   repository: wen9529/wq
+2026-12-15T10:03:12.4764401Z   token: ***
+2026-12-15T10:03:12.4764587Z   ssh-strict: true
+2026-12-15T10:03:12.4764782Z   ssh-user: git
+2026-12-15T10:03:12.4764965Z   persist-credentials: true
+2026-12-15T10:03:12.4765182Z   clean: true
+2026-12-15T10:03:12.4765384Z   sparse-checkout-cone-mode: true
+2026-12-15T10:03:12.4765594Z   fetch-depth: 1
+2026-12-15T10:03:12.4765768Z   fetch-tags: false
+2026-12-15T10:03:12.4765966Z   show-progress: true
+2026-12-15T10:03:12.4766151Z   lfs: false
+2026-12-15T10:03:12.4766320Z   submodules: false
+2026-12-15T10:03:12.4766510Z   set-safe-directory: true
+2026-12-15T10:03:12.4766710Z   allow-unsafe-pr-checkout: false
+2026-12-15T10:03:12.4767089Z ##[endgroup]
+2026-12-15T10:03:12.6823186Z Syncing repository: wen9529/wq
+2026-12-15T10:03:12.6825064Z ##[group]Getting Git version info
+2026-12-15T10:03:12.6825611Z Working directory is '/home/runner/work/wq/wq'
+2026-12-15T10:03:12.6826297Z [command]/usr/bin/git version
+2026-12-15T10:03:12.6887446Z git version 2.56.1
+2026-12-15T10:03:12.6947146Z ##[endgroup]
+2026-12-15T10:03:12.6954898Z Temporarily overriding HOME='/home/runner/work/_temp/9c14e309-0bad-4079-918d-0b8b3f4db59b' before making global git config changes
+2026-12-15T10:03:12.6956072Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-15T10:03:12.6956943Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/wq/wq
+2026-12-15T10:03:12.7055423Z Deleting the contents of '/home/runner/work/wq/wq'
+2026-12-15T10:03:12.7063511Z ##[group]Determining repository object format
+2026-12-15T10:03:12.7064581Z ##[endgroup]
+2026-12-15T10:03:12.7065391Z ##[group]Initializing the repository
+2026-12-15T10:03:12.7066152Z [command]/usr/bin/git init /home/runner/work/wq/wq
+2026-12-15T10:03:12.7174342Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-15T10:03:12.7202153Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-15T10:03:12.7203383Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-15T10:03:12.7217275Z hint: call:
+2026-12-15T10:03:12.7218050Z hint:
+2026-12-15T10:03:12.7218992Z hint: 	git config --global init.defaultBranch <name>
+2026-12-15T10:03:12.7219597Z hint:
+2026-12-15T10:03:12.7220251Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-15T10:03:12.7221068Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-15T10:03:12.7221705Z hint:
+2026-12-15T10:03:12.7222089Z hint: 	git branch -m <name>
+2026-12-15T10:03:12.7222666Z hint:
+2026-12-15T10:03:12.7223203Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-15T10:03:12.7224042Z Initialized empty Git repository in /home/runner/work/wq/wq/.git/
+2026-12-15T10:03:12.7225909Z [command]/usr/bin/git remote add origin https://github.com/wen9529/wq
+2026-12-15T10:03:12.7276712Z ##[endgroup]
+2026-12-15T10:03:12.7277475Z ##[group]Disabling automatic garbage collection
+2026-12-15T10:03:12.7281696Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-15T10:03:12.7341458Z ##[endgroup]
+2026-12-15T10:03:12.7343051Z ##[group]Setting up auth
+2026-12-15T10:03:12.7343660Z Removing SSH command configuration
+2026-12-15T10:03:12.7370965Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-15T10:03:12.7448561Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-15T10:03:12.8026447Z Removing HTTP extra header
+2026-12-15T10:03:12.8032683Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-15T10:03:12.8067180Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-15T10:03:12.8346507Z Removing includeIf entries pointing to credentials config files
+2026-12-15T10:03:12.8347731Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-15T10:03:12.8377107Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-15T10:03:12.8645938Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-15T10:03:12.8683533Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/wq/wq/.git.path /home/runner/work/_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:03:12.8716775Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/wq/wq/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:03:12.8753722Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:03:12.8800456Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:03:12.8824702Z ##[endgroup]
+2026-12-15T10:03:12.8825170Z ##[group]Fetching the repository
+2026-12-15T10:03:12.8833035Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +6f51b99c8e982dfec95969d28a32350693b23d3c:refs/remotes/origin/main
+2026-12-15T10:03:13.5364375Z From https://github.com/wen9529/wq
+2026-12-15T10:03:13.5478448Z  * [new ref]         6f51b99c8e982dfec95969d28a32350693b23d3c -> origin/main
+2026-12-15T10:03:13.5479725Z [command]/usr/bin/git branch --list --remote origin/main
+2026-12-15T10:03:13.5480143Z   origin/main
+2026-12-15T10:03:13.5480851Z [command]/usr/bin/git rev-parse refs/remotes/origin/main
+2026-12-15T10:03:13.5481290Z 6f51b99c8e982dfec95969d28a32350693b23d3c
+2026-12-15T10:03:13.5482203Z ##[endgroup]
+2026-12-15T10:03:13.5482644Z ##[group]Determining the checkout info
+2026-12-15T10:03:13.5483121Z ##[endgroup]
+2026-12-15T10:03:13.5483389Z [command]/usr/bin/git sparse-checkout disable
+2026-12-15T10:03:13.5550581Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-15T10:03:13.5553323Z ##[group]Checking out the ref
+2026-12-15T10:03:13.5555677Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-12-15T10:03:13.5749258Z Switched to a new branch 'main'
+2026-12-15T10:03:13.5756454Z branch 'main' set up to track 'origin/main'.
+2026-12-15T10:03:13.5760354Z ##[endgroup]
+2026-12-15T10:03:13.5807640Z [command]/usr/bin/git log -1 --format=%H
+2026-12-15T10:03:13.5835940Z 6f51b99c8e982dfec95969d28a32350693b23d3c
+2026-12-15T10:03:13.6066915Z ##[group]Run actions/download-artifact@v7
+2026-12-15T10:03:13.6067186Z with:
+2026-12-15T10:03:13.6067367Z   name: hearthchat-native-jnilibs
+2026-12-15T10:03:13.6067651Z   path: kotlin-family-chat/member-core/src/main/jniLibs/arm64-v8a
+2026-12-15T10:03:13.6067938Z   merge-multiple: false
+2026-12-15T10:03:13.6068134Z   repository: wen9529/wq
+2026-12-15T10:03:13.6068623Z   run-id: 49514215032
+2026-12-15T10:03:13.6068809Z ##[endgroup]
+2026-12-15T10:03:13.8282545Z Downloading single artifact
+2026-12-15T10:03:13.9865076Z Preparing to download the following artifacts:
+2026-12-15T10:03:13.9867868Z - hearthchat-native-jnilibs (ID: 16865194227, Size: 17011125, Expected Digest: sha256:ab0d0eab5be2c79e5abd252acc31cc9ac86ef0355e59408cb3ec5a6d22c1a60e)
+2026-12-15T10:03:14.3357798Z Redirecting to blob download url: https://productionresultssa30.blob.core.windows.net/actions-results/ca31162c-8348-81b9-9ecb-e7f1f89c21dd/workflow-job-run-da372671-111c-5d9a-a476-8204d6aa64ef/artifacts/ae20df67998d1ee4fd3399ae07040bdaeac86a1bec96b25c55e85bbf7d5abdba.zip
+2026-12-15T10:03:14.3360242Z Starting download of artifact to: /home/runner/work/wq/wq/kotlin-family-chat/member-core/src/main/jniLibs/arm64-v8a
+2026-12-15T10:03:14.5426452Z (node:2027) [DEP0005] DeprecationWarning: Buffer() is deprecated due to security and usability issues. Please use the Buffer.alloc(), Buffer.allocUnsafe(), or Buffer.from() methods instead.
+2026-12-15T10:03:14.5427741Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-15T10:03:15.2121657Z SHA256 digest of downloaded artifact is ab0d0eab5be2c79e5abd252acc31cc9ac86ef0355e59408cb3ec5a6d22c1a60e
+2026-12-15T10:03:15.2123227Z Artifact download completed successfully.
+2026-12-15T10:03:15.2123883Z Total of 1 artifact(s) downloaded
+2026-12-15T10:03:15.2125764Z Download artifact has finished successfully
+2026-12-15T10:03:15.2269410Z ##[group]Run chmod +x member-core/src/main/jniLibs/arm64-v8a/*.so
+2026-12-15T10:03:15.2269899Z [36;1mchmod +x member-core/src/main/jniLibs/arm64-v8a/*.so[0m
+2026-12-15T10:03:15.2270254Z [36;1mls -lh member-core/src/main/jniLibs/arm64-v8a/[0m
+2026-12-15T10:03:15.2303467Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-15T10:03:15.2303780Z ##[endgroup]
+2026-12-15T10:03:15.2445328Z total 45M
+2026-12-15T10:03:15.2446050Z -rwxr-xr-x 1 runner runner 24M Dec 15 10:03 libcloudflared.so
+2026-12-15T10:03:15.2446924Z -rwxr-xr-x 1 runner runner 21M Dec 15 10:03 libhearthtsnet.so
+2026-12-15T10:03:15.2579236Z ##[group]Run actions/setup-java@v5
+2026-12-15T10:03:15.2579649Z with:
+2026-12-15T10:03:15.2579823Z   distribution: temurin
+2026-12-15T10:03:15.2580013Z   java-version: 17
+2026-12-15T10:03:15.2580192Z   java-package: jdk
+2026-12-15T10:03:15.2580383Z   check-latest: false
+2026-12-15T10:03:15.2580565Z   set-default: true
+2026-12-15T10:03:15.2580745Z   verify-signature: false
+2026-12-15T10:03:15.2580936Z   server-id: github
+2026-12-15T10:03:15.2581118Z   server-username: GITHUB_ACTOR
+2026-12-15T10:03:15.2581345Z   server-password: GITHUB_TOKEN
+2026-12-15T10:03:15.2581553Z   overwrite-settings: true
+2026-12-15T10:03:15.2581751Z   job-status: success
+2026-12-15T10:03:15.2583691Z   token: ***
+2026-12-15T10:03:15.2583894Z   show-download-progress: false
+2026-12-15T10:03:15.2584107Z ##[endgroup]
+2026-12-15T10:03:15.4012076Z ##[group]Installed distributions
+2026-12-15T10:03:15.4061117Z Resolved Java 17.0.21+2 from tool-cache
+2026-12-15T10:03:15.4061843Z Setting Java 17.0.21+2 as the default
+2026-12-15T10:03:15.4070923Z Creating toolchains.xml for JDK version 17 from temurin
+2026-12-15T10:03:15.4129927Z Writing to /home/runner/.m2/toolchains.xml
+2026-12-15T10:03:15.4130627Z 
+2026-12-15T10:03:15.4130999Z Java configuration:
+2026-12-15T10:03:15.4131493Z   Distribution: temurin
+2026-12-15T10:03:15.4131968Z   Version: 17.0.21+2
+2026-12-15T10:03:15.4132567Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T10:03:15.4133115Z 
+2026-12-15T10:03:15.4133781Z ##[endgroup]
+2026-12-15T10:03:15.4198816Z Creating settings.xml with server-id: github
+2026-12-15T10:03:15.4201185Z Writing to /home/runner/.m2/settings.xml
+2026-12-15T10:03:15.4207768Z Configured MAVEN_ARGS to include -ntp to suppress Maven transfer progress logs. Set 'show-download-progress: true' to keep the download progress output.
+2026-12-15T10:03:15.4345176Z ##[group]Run SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+2026-12-15T10:03:15.4345911Z [36;1mSDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"[0m
+2026-12-15T10:03:15.4346574Z [36;1mif [ ! -x "$SDKMANAGER" ]; then[0m
+2026-12-15T10:03:15.4347197Z [36;1m  SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)[0m
+2026-12-15T10:03:15.4347786Z [36;1mfi[0m
+2026-12-15T10:03:15.4348047Z [36;1mif [ -n "$SDKMANAGER" ]; then[0m
+2026-12-15T10:03:15.4348940Z [36;1m  set +o pipefail[0m
+2026-12-15T10:03:15.4349316Z [36;1m  yes | "$SDKMANAGER" --licenses >/dev/null || true[0m
+2026-12-15T10:03:15.4349728Z [36;1m  set -o pipefail[0m
+2026-12-15T10:03:15.4350345Z [36;1m  "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"[0m
+2026-12-15T10:03:15.4350864Z [36;1mfi[0m
+2026-12-15T10:03:15.4391152Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-15T10:03:15.4391603Z env:
+2026-12-15T10:03:15.4392089Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T10:03:15.4392720Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T10:03:15.4393205Z   MAVEN_ARGS: -ntp
+2026-12-15T10:03:15.4393487Z ##[endgroup]
+2026-12-15T10:03:18.5903586Z yes: standard output: Broken pipe
+2026-12-15T10:03:19.6299806Z Loading package information...                                                  
+2026-12-15T10:03:19.7573768Z Loading local repository...                                                     
+2026-12-15T10:03:19.7575029Z [                                       ] 3% Loading local repository...        
+2026-12-15T10:03:19.7689579Z [                                       ] 3% Fetch remote repository...         
+2026-12-15T10:03:20.1509387Z [=                                      ] 3% Fetch remote repository...         
+2026-12-15T10:03:20.2191075Z [=                                      ] 4% Fetch remote repository...         
+2026-12-15T10:03:20.2432905Z [=                                      ] 5% Fetch remote repository...         
+2026-12-15T10:03:20.3009618Z [==                                     ] 5% Fetch remote repository...         
+2026-12-15T10:03:20.3729597Z [==                                     ] 6% Fetch remote repository...         
+2026-12-15T10:03:20.4219556Z [==                                     ] 7% Fetch remote repository...         
+2026-12-15T10:03:20.4220274Z [==                                     ] 7% Computing updates...               
+2026-12-15T10:03:20.4362863Z [===                                    ] 8% Computing updates...               
+2026-12-15T10:03:20.4450864Z [===                                    ] 10% Computing updates...              
+2026-12-15T10:03:20.4454743Z [=======================================] 100% Computing updates...             
+2026-12-15T10:03:20.4455472Z 
+2026-12-15T10:03:20.4825776Z ##[group]Run gradle/actions/setup-gradle@v5
+2026-12-15T10:03:20.4826043Z with:
+2026-12-15T10:03:20.4826224Z   gradle-version: 8.10.2
+2026-12-15T10:03:20.4826426Z   cache-disabled: false
+2026-12-15T10:03:20.4826622Z   cache-read-only: false
+2026-12-15T10:03:20.4826812Z   cache-write-only: false
+2026-12-15T10:03:20.4827032Z   cache-overwrite-existing: false
+2026-12-15T10:03:20.4827276Z   cache-cleanup: on-success
+2026-12-15T10:03:20.4827521Z   gradle-home-cache-includes: caches
+notifications
+
+2026-12-15T10:03:20.4827786Z   add-job-summary: always
+2026-12-15T10:03:20.4828003Z   add-job-summary-as-pr-comment: never
+2026-12-15T10:03:20.4828425Z   dependency-graph: disabled
+2026-12-15T10:03:20.4828689Z   dependency-graph-report-dir: dependency-graph-reports
+2026-12-15T10:03:20.4828984Z   dependency-graph-continue-on-failure: true
+2026-12-15T10:03:20.4829236Z   build-scan-publish: false
+2026-12-15T10:03:20.4829444Z   validate-wrappers: true
+2026-12-15T10:03:20.4829685Z   allow-snapshot-wrappers: false
+2026-12-15T10:03:20.4829920Z   gradle-home-cache-strict-match: false
+2026-12-15T10:03:20.4830152Z   workflow-job-context: null
+2026-12-15T10:03:20.4832075Z   github-token: ***
+2026-12-15T10:03:20.4832256Z env:
+2026-12-15T10:03:20.4832509Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T10:03:20.4832910Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T10:03:20.4833230Z   MAVEN_ARGS: -ntp
+2026-12-15T10:03:20.4833407Z ##[endgroup]
+2026-12-15T10:03:20.9440189Z Merged default JDK locations into /home/runner/.m2/toolchains.xml
+2026-12-15T10:03:20.9448918Z Preparing cache for cleanup.
+2026-12-15T10:03:20.9453653Z ##[group]Restore Gradle state from cache
+2026-12-15T10:03:21.0998621Z Cache hit for restore-key: gradle-home-v1|Linux-X64|build-member-apk[d3d18540d6590f6a0dcbd0c5fb873f6e]-03ee7ce5b77004a2cf613d68b238a33cb331e576
+2026-12-15T10:03:21.7815375Z Received 5711087 of 5711087 (100.0%), 10.0 MBs/sec
+2026-12-15T10:03:21.7816242Z Cache Size: ~5 MB (5711087 B)
+2026-12-15T10:03:21.7840634Z [command]/usr/bin/tar -xf /home/runner/work/_temp/5c9ae805-ffe8-4aa2-be0e-8c7c6c0df331/cache.tzst -P -C /home/runner/work/wq/wq --use-compress-program unzstd
+2026-12-15T10:03:21.9387345Z Cache restored successfully
+2026-12-15T10:03:21.9394582Z Restored cache entry with key gradle-home-v1|Linux-X64|build-member-apk[d3d18540d6590f6a0dcbd0c5fb873f6e]-6f51b99c8e982dfec95969d28a32350693b23d3c to /home/runner/.gradle/caches,/home/runner/.gradle/notifications,/home/runner/.gradle/.setup-gradle in 995ms
+2026-12-15T10:03:22.1080419Z Cache hit for: gradle-groovy-dsl-v1-c1fa319917e026f47c98cdf5091f65e7
+2026-12-15T10:03:22.1085335Z Cache hit for: gradle-instrumented-jars-v1-cb595956d4cb7f98a4fb94e90f982546
+2026-12-15T10:03:22.1098477Z Cache hit for: gradle-kotlin-dsl-v1-aec19c85c8e67b9e7d9c48fd0be02c75
+2026-12-15T10:03:22.1102490Z Cache hit for: gradle-transforms-v1-b4d899fe6349a578af6f0dc2c554931b
+2026-12-15T10:03:22.1265458Z Cache hit for: gradle-generated-gradle-jars-v1-2745217bed79d67c9856a7ed393e27bf
+2026-12-15T10:03:22.1267982Z Cache hit for: gradle-dependencies-v1-aa6afb153f5d28e63e49aa13f549ec84
+2026-12-15T10:03:22.4783408Z Received 131195 of 131195 (100.0%), 0.6 MBs/sec
+2026-12-15T10:03:22.4799288Z Cache Size: ~0 MB (131195 B)
+2026-12-15T10:03:22.4813188Z [command]/usr/bin/tar -xf /home/runner/work/_temp/18e9ee98-26a6-43fe-8130-c95f11fe2194/cache.tzst -P -C /home/runner/work/wq/wq --use-compress-program unzstd
+2026-12-15T10:03:22.4862456Z Received 77113 of 77113 (100.0%), 0.3 MBs/sec
+2026-12-15T10:03:22.4879339Z Cache Size: ~0 MB (77113 B)
+2026-12-15T10:03:22.4912591Z [command]/usr/bin/tar -xf /home/runner/work/_temp/42b8440f-9aa1-4c1f-991d-33b745482782/cache.tzst -P -C /home/runner/work/wq/wq --use-compress-program unzstd
+2026-12-15T10:03:22.5090605Z Cache restored successfully
+2026-12-15T10:03:22.5099645Z Restored cache entry with key gradle-instrumented-jars-v1-cb595956d4cb7f98a4fb94e90f982546 to /home/runner/.gradle/caches/jars-*/*/ in 567ms
+2026-12-15T10:03:22.5187808Z Cache restored successfully
+2026-12-15T10:03:22.5189843Z Restored cache entry with key gradle-groovy-dsl-v1-c1fa319917e026f47c98cdf5091f65e7 to /home/runner/.gradle/caches/*/groovy-dsl/*/ in 578ms
+2026-12-15T10:03:22.5773461Z Received 263847 of 263847 (100.0%), 0.8 MBs/sec
+2026-12-15T10:03:22.5774331Z Cache Size: ~0 MB (263847 B)
+2026-12-15T10:03:22.5823127Z [command]/usr/bin/tar -xf /home/runner/work/_temp/121f6afe-ce5e-4c6c-847e-908dd5eec23c/cache.tzst -P -C /home/runner/work/wq/wq --use-compress-program unzstd
+2026-12-15T10:03:22.6909964Z Cache restored successfully
+2026-12-15T10:03:22.6918832Z Restored cache entry with key gradle-kotlin-dsl-v1-aec19c85c8e67b9e7d9c48fd0be02c75 to /home/runner/.gradle/caches/*/kotlin-dsl/accessors/*/,/home/runner/.gradle/caches/*/kotlin-dsl/scripts/*/ in 751ms
+2026-12-15T10:03:23.0316176Z Received 39708999 of 39708999 (100.0%), 50.6 MBs/sec
+2026-12-15T10:03:23.0316994Z Cache Size: ~38 MB (39708999 B)
+2026-12-15T10:03:23.1412475Z [command]/usr/bin/tar -xf /home/runner/work/_temp/cd36be42-db0f-4430-8807-00ae67626124/cache.tzst -P -C /home/runner/work/wq/wq --use-compress-program unzstd
+2026-12-15T10:03:23.2843140Z Received 71303168 of 304324543 (23.4%), 66.2 MBs/sec
+2026-12-15T10:03:23.3332239Z Received 54525952 of 430675859 (12.7%), 50.0 MBs/sec
+2026-12-15T10:03:23.8632852Z Cache restored successfully
+2026-12-15T10:03:23.8688611Z Restored cache entry with key gradle-generated-gradle-jars-v1-2745217bed79d67c9856a7ed393e27bf to /home/runner/.gradle/caches/8.10.2/generated-gradle-jars/gradle-api-8.10.2.jar in 1929ms
+2026-12-15T10:03:24.3039682Z Received 209715200 of 304324543 (68.9%), 97.8 MBs/sec
+2026-12-15T10:03:24.3311739Z Received 171966464 of 430675859 (39.9%), 80.4 MBs/sec
+2026-12-15T10:03:25.2054612Z Received 304324543 of 304324543 (100.0%), 98.4 MBs/sec
+2026-12-15T10:03:25.2065287Z Cache Size: ~290 MB (304324543 B)
+2026-12-15T10:03:25.2402292Z [command]/usr/bin/tar -xf /home/runner/work/_temp/2d499b84-f1b0-458d-a7c4-f2de90981b83/cache.tzst -P -C /home/runner/work/wq/wq --use-compress-program unzstd
+2026-12-15T10:03:25.3509830Z Received 310378496 of 430675859 (72.1%), 96.8 MBs/sec
+2026-12-15T10:03:26.3589533Z Received 413898643 of 430675859 (96.1%), 97.0 MBs/sec
+2026-12-15T10:03:26.3834830Z Received 430675859 of 430675859 (100.0%), 100.3 MBs/sec
+2026-12-15T10:03:26.3841058Z Cache Size: ~411 MB (430675859 B)
+2026-12-15T10:03:26.4152685Z [command]/usr/bin/tar -xf /home/runner/work/_temp/b6d0a4dd-3c01-44d9-b9e8-c1a850d1907b/cache.tzst -P -C /home/runner/work/wq/wq --use-compress-program unzstd
+2026-12-15T10:03:36.1286313Z Cache restored successfully
+2026-12-15T10:03:36.1455047Z Restored cache entry with key gradle-dependencies-v1-aa6afb153f5d28e63e49aa13f549ec84 to /home/runner/.gradle/caches/modules-*/files-*/*/*/*/* in 14205ms
+2026-12-15T10:03:39.5845364Z Cache restored successfully
+2026-12-15T10:03:39.7042404Z Restored cache entry with key gradle-transforms-v1-b4d899fe6349a578af6f0dc2c554931b to /home/runner/.gradle/caches/transforms-4/*/,/home/runner/.gradle/caches/*/transforms/*/ in 17763ms
+2026-12-15T10:03:39.7399348Z ##[endgroup]
+2026-12-15T10:03:39.7465588Z ##[group]All Gradle Wrapper jars are valid
+2026-12-15T10:03:39.7466541Z 
+2026-12-15T10:03:39.7466873Z ##[endgroup]
+2026-12-15T10:03:39.8696114Z ##[group]Provision Gradle 8.10.2
+2026-12-15T10:03:44.8582200Z Cache hit for: gradle-8.10.2
+2026-12-15T10:03:46.0097342Z Received 134217728 of 136494016 (98.3%), 127.9 MBs/sec
+2026-12-15T10:03:46.0659522Z Received 136494016 of 136494016 (100.0%), 123.2 MBs/sec
+2026-12-15T10:03:46.0660479Z Cache Size: ~130 MB (136494016 B)
+2026-12-15T10:03:46.0677997Z [command]/usr/bin/tar -xf /home/runner/work/_temp/90951462-3d57-47af-8b13-65489dba6dbc/cache.tzst -P -C /home/runner/work/wq/wq --use-compress-program unzstd
+2026-12-15T10:03:46.2518931Z Cache restored successfully
+2026-12-15T10:03:46.2576007Z Restored Gradle distribution gradle-8.10.2 from cache to /home/runner/work/_temp/.gradle-actions/gradle-installations/downloads/gradle-8.10.2-bin.zip
+2026-12-15T10:03:46.2597580Z [command]/usr/bin/unzip -o -q /home/runner/work/_temp/.gradle-actions/gradle-installations/downloads/gradle-8.10.2-bin.zip
+2026-12-15T10:03:47.1070275Z Extracted Gradle 8.10.2 to /home/runner/work/_temp/.gradle-actions/gradle-installations/installs/gradle-8.10.2
+2026-12-15T10:03:47.1071679Z Provisioned Gradle executable /home/runner/work/_temp/.gradle-actions/gradle-installations/installs/gradle-8.10.2/bin/gradle
+2026-12-15T10:03:47.1073043Z ##[endgroup]
+2026-12-15T10:03:47.1386212Z ##[group]Run actions/cache@v5
+2026-12-15T10:03:47.1386495Z with:
+2026-12-15T10:03:47.1386737Z   path: ~/.hearthchat-ci/member-release.keystore
+2026-12-15T10:03:47.1387049Z   key: hearthchat-member-ci-keystore-v1
+2026-12-15T10:03:47.1387330Z   enableCrossOsArchive: false
+2026-12-15T10:03:47.1387579Z   fail-on-cache-miss: false
+2026-12-15T10:03:47.1387823Z   lookup-only: false
+2026-12-15T10:03:47.1388043Z   save-always: false
+2026-12-15T10:03:47.1388505Z env:
+2026-12-15T10:03:47.1388808Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T10:03:47.1389252Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T10:03:47.1389609Z   MAVEN_ARGS: -ntp
+2026-12-15T10:03:47.1389863Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-15T10:03:47.1390156Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-15T10:03:47.1390446Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-15T10:03:47.1390782Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-15T10:03:47.1391175Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-15T10:03:47.1391600Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-15T10:03:47.1391901Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-15T10:03:47.1392168Z ##[endgroup]
+2026-12-15T10:03:47.4218986Z Cache hit for: hearthchat-member-ci-keystore-v1
+2026-12-15T10:03:47.7052921Z Received 2881 of 2881 (100.0%), 0.0 MBs/sec
+2026-12-15T10:03:47.7053753Z Cache Size: ~0 MB (2881 B)
+2026-12-15T10:03:47.7087233Z [command]/usr/bin/tar -xf /home/runner/work/_temp/abd57610-1532-4f0e-8fc8-b8e56cb45fce/cache.tzst -P -C /home/runner/work/wq/wq --use-compress-program unzstd
+2026-12-15T10:03:47.7141220Z Cache restored successfully
+2026-12-15T10:03:47.7203289Z Cache restored from key: hearthchat-member-ci-keystore-v1
+2026-12-15T10:03:47.7307224Z ##[group]Run gradle :member-app:assembleDebug :member-app:assembleRelease --no-daemon \
+2026-12-15T10:03:47.7307832Z [36;1mgradle :member-app:assembleDebug :member-app:assembleRelease --no-daemon \[0m
+2026-12-15T10:03:47.7308530Z [36;1m  -PAPP_VERSION_CODE="$APP_VERSION_CODE" \[0m
+2026-12-15T10:03:47.7308879Z [36;1m  -PAPP_VERSION_NAME="$APP_VERSION_NAME"[0m
+2026-12-15T10:03:47.7338691Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-15T10:03:47.7339041Z env:
+2026-12-15T10:03:47.7339375Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T10:03:47.7339850Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-15T10:03:47.7340223Z   MAVEN_ARGS: -ntp
+2026-12-15T10:03:47.7340498Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-15T10:03:47.7340808Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-15T10:03:47.7341110Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-15T10:03:47.7341451Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-15T10:03:47.7341873Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-15T10:03:47.7342535Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-15T10:03:47.7342861Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-15T10:03:47.7343153Z   APP_VERSION_CODE: 200002
+2026-12-15T10:03:47.7343402Z   APP_VERSION_NAME: 2.0.2
+2026-12-15T10:03:47.7343645Z ##[endgroup]
+2026-12-15T10:03:48.4950340Z To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.10.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+2026-12-15T10:03:49.8073105Z Daemon will be stopped at the end of the build 
+2026-12-15T10:04:04.9979640Z > Task :member-app:preBuild UP-TO-DATE
+2026-12-15T10:04:05.0019668Z > Task :member-app:preDebugBuild UP-TO-DATE
+2026-12-15T10:04:05.0939676Z > Task :member-app:mergeDebugNativeDebugMetadata NO-SOURCE
+2026-12-15T10:04:05.0940634Z > Task :shared:checkKotlinGradlePluginConfigurationErrors SKIPPED
+2026-12-15T10:04:05.4949524Z > Task :shared:processResources NO-SOURCE
+2026-12-15T10:04:05.4959046Z > Task :member-app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+2026-12-15T10:04:05.5959575Z > Task :member-app:generateDebugBuildConfig
+2026-12-15T10:04:05.5984118Z > Task :member-core:preBuild UP-TO-DATE
+2026-12-15T10:04:05.6009252Z > Task :member-core:preDebugBuild UP-TO-DATE
+2026-12-15T10:04:05.6930759Z > Task :member-core:writeDebugAarMetadata
+2026-12-15T10:04:08.3952123Z > Task :member-app:checkDebugAarMetadata
+2026-12-15T10:04:08.3995189Z > Task :member-app:generateDebugResValues
+2026-12-15T10:04:08.4054408Z > Task :member-core:generateDebugResValues
+2026-12-15T10:04:08.4123804Z > Task :member-core:generateDebugResources
+2026-12-15T10:04:08.5955133Z > Task :member-core:packageDebugResources
+2026-12-15T10:04:08.7925770Z > Task :member-app:mapDebugSourceSetPaths
+2026-12-15T10:04:08.7973649Z > Task :member-app:generateDebugResources
+2026-12-15T10:04:15.1369934Z > Task :member-app:mergeDebugResources
+2026-12-15T10:04:15.1449516Z > Task :member-app:packageDebugResources
+2026-12-15T10:04:15.5312458Z > Task :member-app:parseDebugLocalResources
+2026-12-15T10:04:15.6347706Z > Task :member-app:createDebugCompatibleScreenManifests
+2026-12-15T10:04:15.6889744Z > Task :member-app:extractDeepLinksDebug
+2026-12-15T10:04:15.7299636Z > Task :member-core:extractDeepLinksDebug
+2026-12-15T10:04:15.9397616Z > Task :member-core:processDebugManifest
+2026-12-15T10:04:16.7072718Z > Task :member-app:processDebugMainManifest
+2026-12-15T10:04:17.0567657Z > Task :member-app:processDebugManifest
+2026-12-15T10:04:17.1459581Z > Task :member-app:processDebugManifestForPackage
+2026-12-15T10:04:17.1927127Z > Task :member-core:compileDebugLibraryResources
+2026-12-15T10:04:17.2939669Z > Task :member-core:parseDebugLocalResources
+2026-12-15T10:04:17.3952837Z > Task :member-core:generateDebugRFile
+2026-12-15T10:04:20.1960019Z > Task :member-app:processDebugResources
+2026-12-15T10:04:20.1961095Z > Task :member-core:checkKotlinGradlePluginConfigurationErrors SKIPPED
+2026-12-15T10:04:20.1978789Z > Task :member-core:generateDebugBuildConfig
+2026-12-15T10:04:20.3959571Z > Task :member-core:javaPreCompileDebug
+2026-12-15T10:04:20.4009355Z > Task :member-app:javaPreCompileDebug
+2026-12-15T10:04:20.4919727Z > Task :member-app:mergeDebugShaders
+2026-12-15T10:04:20.4935815Z > Task :member-app:compileDebugShaders NO-SOURCE
+2026-12-15T10:04:20.5010724Z > Task :member-app:generateDebugAssets UP-TO-DATE
+2026-12-15T10:04:20.5049345Z > Task :member-core:mergeDebugShaders
+2026-12-15T10:04:20.5117362Z > Task :member-core:compileDebugShaders NO-SOURCE
+2026-12-15T10:04:20.5189440Z > Task :member-core:generateDebugAssets UP-TO-DATE
+2026-12-15T10:04:20.5920526Z > Task :member-core:packageDebugAssets
+2026-12-15T10:04:20.8949537Z > Task :member-app:mergeDebugAssets
+2026-12-15T10:04:21.1939399Z > Task :member-app:compressDebugAssets
+2026-12-15T10:04:21.1969346Z > Task :member-app:desugarDebugFileDependencies
+2026-12-15T10:04:23.0924311Z > Task :member-app:checkDebugDuplicateClasses
+2026-12-15T10:04:34.9919073Z > Task :shared:compileKotlin
+2026-12-15T10:04:36.3919337Z > Task :shared:compileJava NO-SOURCE
+2026-12-15T10:04:36.3928657Z > Task :shared:classes UP-TO-DATE
+2026-12-15T10:04:36.7924705Z > Task :shared:jar
+2026-12-15T10:04:48.6928572Z > Task :member-app:mergeExtDexDebug
+2026-12-15T10:04:56.9934609Z > Task :member-app:mergeDebugJniLibFolders
+2026-12-15T10:04:57.3919132Z > Task :member-core:mergeDebugJniLibFolders
+2026-12-15T10:04:57.7929558Z > Task :member-core:mergeDebugNativeLibs
+2026-12-15T10:04:57.9939456Z > Task :member-core:copyDebugJniLibsProjectOnly
+2026-12-15T10:04:59.1929760Z > Task :member-app:mergeDebugNativeLibs
+2026-12-15T10:04:59.9940142Z 
+2026-12-15T10:04:59.9949156Z > Task :member-app:stripDebugDebugSymbols
+2026-12-15T10:04:59.9950640Z Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so, libcloudflared.so, libdatastore_shared_counter.so, libhearthtsnet.so, libllm_inference_engine_jni.so, libmlkit_google_ocr_pipeline.so.
+2026-12-15T10:05:01.6963868Z 
+2026-12-15T10:05:01.6989208Z > Task :member-app:validateSigningDebug
+2026-12-15T10:05:01.7008949Z > Task :member-app:writeDebugAppMetadata
+2026-12-15T10:05:01.7949389Z > Task :member-app:writeDebugSigningConfigVersions
+2026-12-15T10:05:01.8920785Z > Task :member-app:buildKotlinToolingMetadata
+2026-12-15T10:05:01.8959773Z > Task :member-app:preReleaseBuild UP-TO-DATE
+2026-12-15T10:05:01.8979245Z > Task :member-app:generateReleaseBuildConfig
+2026-12-15T10:05:01.8999247Z > Task :member-core:preReleaseBuild UP-TO-DATE
+2026-12-15T10:05:01.9039387Z > Task :member-core:writeReleaseAarMetadata
+2026-12-15T10:05:02.0312914Z > Task :member-app:checkReleaseAarMetadata
+2026-12-15T10:05:02.1370432Z > Task :member-app:generateReleaseResValues
+2026-12-15T10:05:02.1409152Z > Task :member-core:generateReleaseResValues
+2026-12-15T10:05:02.1770178Z > Task :member-core:generateReleaseResources
+2026-12-15T10:05:02.1773569Z > Task :member-core:packageReleaseResources
+2026-12-15T10:05:02.1882787Z > Task :member-app:mapReleaseSourceSetPaths
+2026-12-15T10:05:02.1883768Z > Task :member-app:generateReleaseResources
+2026-12-15T10:05:02.3099984Z > Task :member-core:kspDebugKotlin
+2026-12-15T10:05:05.3931581Z > Task :member-app:mergeReleaseResources
+2026-12-15T10:05:05.4939612Z > Task :member-app:packageReleaseResources
+2026-12-15T10:05:05.4959336Z > Task :member-app:parseReleaseLocalResources
+2026-12-15T10:05:05.5979717Z > Task :member-app:createReleaseCompatibleScreenManifests
+2026-12-15T10:05:05.6013165Z > Task :member-app:extractDeepLinksRelease
+2026-12-15T10:05:05.6039135Z > Task :member-core:extractDeepLinksRelease
+2026-12-15T10:05:05.6089191Z > Task :member-core:processReleaseManifest
+2026-12-15T10:05:05.6951047Z > Task :member-app:processReleaseMainManifest
+2026-12-15T10:05:05.7969394Z > Task :member-app:processReleaseManifest
+2026-12-15T10:05:05.8009563Z > Task :member-app:processReleaseManifestForPackage
+2026-12-15T10:05:05.8010199Z > Task :member-core:parseReleaseLocalResources
+2026-12-15T10:05:05.8010705Z > Task :member-core:generateReleaseRFile
+2026-12-15T10:05:07.1939583Z > Task :member-app:processReleaseResources
+2026-12-15T10:05:07.1959091Z > Task :member-core:generateReleaseBuildConfig
+2026-12-15T10:05:15.1949405Z > Task :member-core:kspReleaseKotlin
+2026-12-15T10:05:30.5930513Z e: file:///home/runner/work/wq/wq/kotlin-family-chat/member-core/src/main/kotlin/com/familychat/core/network/KtorChatEngine.kt:2212:17 Cannot infer type for this parameter. Please specify it explicitly.
+2026-12-15T10:05:30.5931658Z 
+2026-12-15T10:05:30.5970098Z e: file:///home/runner/work/wq/wq/kotlin-family-chat/member-core/src/main/kotlin/com/familychat/core/network/KtorChatEngine.kt:2212:29 Cannot infer type for this parameter. Please specify it explicitly.
+2026-12-15T10:05:30.5971416Z > Task :member-core:compileDebugKotlin FAILED
+2026-12-15T10:05:30.6009828Z e: file:///home/runner/work/wq/wq/kotlin-family-chat/member-core/src/main/kotlin/com/familychat/core/network/KtorChatEngine.kt:2213:21 Unresolved reference 'withTimeout'.
+2026-12-15T10:05:30.6029538Z e: file:///home/runner/work/wq/wq/kotlin-family-chat/member-core/src/main/kotlin/com/familychat/core/network/KtorChatEngine.kt:2214:33 Suspension functions can only be called within coroutine body.
+2026-12-15T10:05:32.8960806Z e: file:///home/runner/work/wq/wq/kotlin-family-chat/member-core/src/main/kotlin/com/familychat/core/network/KtorChatEngine.kt:2212:17 Cannot infer type for this parameter. Please specify it explicitly.
+2026-12-15T10:05:32.8961931Z 
+2026-12-15T10:05:32.9019687Z e: file:///home/runner/work/wq/wq/kotlin-family-chat/member-core/src/main/kotlin/com/familychat/core/network/KtorChatEngine.kt:2212:29 Cannot infer type for this parameter. Please specify it explicitly.
+2026-12-15T10:05:32.9021014Z > Task :member-core:compileReleaseKotlin FAILED
+2026-12-15T10:05:32.9039454Z e: file:///home/runner/work/wq/wq/kotlin-family-chat/member-core/src/main/kotlin/com/familychat/core/network/KtorChatEngine.kt:2213:21 Unresolved reference 'withTimeout'.
+2026-12-15T10:05:32.9099673Z e: file:///home/runner/work/wq/wq/kotlin-family-chat/member-core/src/main/kotlin/com/familychat/core/network/KtorChatEngine.kt:2214:33 Suspension functions can only be called within coroutine body.
+2026-12-15T10:05:32.9932248Z gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_3-1797329032146.json
+2026-12-15T10:05:33.0958838Z 
+2026-12-15T10:05:33.0959574Z 73 actionable tasks: 73 executed
+2026-12-15T10:05:33.0978986Z FAILURE: Build completed with 2 failures.
+2026-12-15T10:05:33.1018490Z 
+2026-12-15T10:05:33.1018878Z 1: Task failed with an exception.
+2026-12-15T10:05:33.1061761Z -----------
+2026-12-15T10:05:33.1062135Z * What went wrong:
+2026-12-15T10:05:33.1062642Z Execution failed for task ':member-core:compileDebugKotlin'.
+2026-12-15T10:05:33.1065306Z > A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+2026-12-15T10:05:33.1066333Z    > Compilation error. See log for more details
+2026-12-15T10:05:33.1066696Z 
+2026-12-15T10:05:33.1066838Z * Try:
+2026-12-15T10:05:33.1067254Z > Run with --stacktrace option to get the stack trace.
+2026-12-15T10:05:33.1067865Z > Run with --info or --debug option to get more log output.
+2026-12-15T10:05:33.1068593Z > Run with --scan to get full insights.
+2026-12-15T10:05:33.1069088Z > Get more help at https://help.gradle.org.
+2026-12-15T10:05:33.1069625Z ==============================================================================
+2026-12-15T10:05:33.1069973Z 
+2026-12-15T10:05:33.1070145Z 2: Task failed with an exception.
+2026-12-15T10:05:33.1070556Z -----------
+2026-12-15T10:05:33.1070873Z * What went wrong:
+2026-12-15T10:05:33.1071355Z Execution failed for task ':member-core:compileReleaseKotlin'.
+2026-12-15T10:05:33.1080123Z > A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+2026-12-15T10:05:33.1081267Z    > Compilation error. See log for more details
+2026-12-15T10:05:33.1081613Z 
+2026-12-15T10:05:33.1081746Z * Try:
+2026-12-15T10:05:33.1082153Z > Run with --stacktrace option to get the stack trace.
+2026-12-15T10:05:33.1082752Z > Run with --info or --debug option to get more log output.
+2026-12-15T10:05:33.1083312Z > Run with --scan to get full insights.
+2026-12-15T10:05:33.1083871Z > Get more help at https://help.gradle.org.
+2026-12-15T10:05:33.1084412Z ==============================================================================
+2026-12-15T10:05:33.1084764Z 
+2026-12-15T10:05:33.1084934Z BUILD FAILED in 1m 45s
+2026-12-15T10:05:33.8176375Z ##[error]Process completed with exit code 1.
+2026-12-15T10:05:33.8332849Z Post job cleanup.
+2026-12-15T10:05:34.2839473Z In post-action step
+2026-12-15T10:05:34.2849152Z ##[group]Stopping Gradle daemons
+2026-12-15T10:05:34.2850216Z Stopping Gradle daemons for /home/runner/work/_temp/.gradle-actions/gradle-installations/installs/gradle-8.10.2
+2026-12-15T10:05:34.2869424Z [command]/home/runner/work/_temp/.gradle-actions/gradle-installations/installs/gradle-8.10.2/bin/gradle --stop
+2026-12-15T10:05:35.1970251Z No Gradle daemons are running.
+2026-12-15T10:05:35.2099950Z ##[endgroup]
+2026-12-15T10:05:35.2100968Z Not performing cache-cleanup due to build failure
+2026-12-15T10:05:35.2104296Z ##[group]Caching Gradle state
+2026-12-15T10:05:37.3569113Z [command]/usr/bin/tar --posix -cf cache.tzst --exclude cache.tzst -P -C /home/runner/work/wq/wq --files-from manifest.txt --use-compress-program zstdmt
+2026-12-15T10:05:42.3179636Z Sent 0 of 304219435 (0.0%), 0.0 MBs/sec
+2026-12-15T10:05:43.3176369Z Sent 237110571 of 304219435 (77.9%), 113.1 MBs/sec
+2026-12-15T10:05:43.4119806Z Sent 304219435 of 304219435 (100.0%), 138.6 MBs/sec
+2026-12-15T10:05:43.6002756Z Saved cache entry with key gradle-transforms-v1-9570a53035555f38c58f893a344653f9 from /home/runner/.gradle/caches/transforms-4/*/,/home/runner/.gradle/caches/*/transforms/*/ in 6897ms
+2026-12-15T10:05:45.3318934Z [command]/usr/bin/tar --posix -cf cache.tzst --exclude cache.tzst -P -C /home/runner/work/wq/wq --files-from manifest.txt --use-compress-program zstdmt
+2026-12-15T10:05:46.3072325Z Sent 5927762 of 5927762 (100.0%), 10.6 MBs/sec
+2026-12-15T10:05:46.4647621Z Saved cache entry with key gradle-home-v1|Linux-X64|build-member-apk[d3d18540d6590f6a0dcbd0c5fb873f6e]-6f51b99c8e982dfec95969d28a32350693b23d3c from /home/runner/.gradle/caches,/home/runner/.gradle/notifications,/home/runner/.gradle/.setup-gradle in 1146ms
+2026-12-15T10:05:46.4649760Z ##[endgroup]
+2026-12-15T10:05:46.4655188Z Generating Job Summary
+2026-12-15T10:05:46.4667558Z Completed post-action step
+2026-12-15T10:05:46.4927101Z Post job cleanup.
+2026-12-15T10:05:46.6270485Z Post job cleanup.
+2026-12-15T10:05:46.7459084Z [command]/usr/bin/git version
+2026-12-15T10:05:46.7499006Z git version 2.56.1
+2026-12-15T10:05:46.7560966Z Temporarily overriding HOME='/home/runner/work/_temp/c3f9ca53-39dc-4b28-b96c-02893167a991' before making global git config changes
+2026-12-15T10:05:46.7586172Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-15T10:05:46.7594464Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/wq/wq
+2026-12-15T10:05:46.7635999Z Removing SSH command configuration
+2026-12-15T10:05:46.7640292Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-15T10:05:46.7724063Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-15T10:05:46.8268933Z Removing HTTP extra header
+2026-12-15T10:05:46.8279529Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-15T10:05:46.8290039Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-15T10:05:46.8606138Z Removing includeIf entries pointing to credentials config files
+2026-12-15T10:05:46.8616947Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-15T10:05:46.8634532Z includeif.gitdir:/home/runner/work/wq/wq/.git.path
+2026-12-15T10:05:46.8639149Z includeif.gitdir:/home/runner/work/wq/wq/.git/worktrees/*.path
+2026-12-15T10:05:46.8639986Z includeif.gitdir:/github/workspace/.git.path
+2026-12-15T10:05:46.8640716Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-15T10:05:46.8645028Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/wq/wq/.git.path
+2026-12-15T10:05:46.8675988Z /home/runner/work/_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:05:46.8686865Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/wq/wq/.git.path /home/runner/work/_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:05:46.8722142Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/wq/wq/.git/worktrees/*.path
+2026-12-15T10:05:46.8736968Z /home/runner/work/_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:05:46.8755793Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/wq/wq/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:05:46.8780453Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-15T10:05:46.8803900Z /github/runner_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:05:46.8810963Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:05:46.8843286Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-15T10:05:46.8870683Z /github/runner_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:05:46.8873291Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config
+2026-12-15T10:05:46.8908016Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-15T10:05:46.9210397Z Removing credentials config '/home/runner/work/_temp/git-credentials-4e6e8b0a-83a0-4582-8da5-a38f119e6dd0.config'
+2026-12-15T10:05:46.9353931Z Cleaning up orphan processes

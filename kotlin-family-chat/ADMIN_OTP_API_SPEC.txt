@@ -1,0 +1,160 @@
+================================================================================
+HearthChat 统一客户端（:admin-app）授权自建网络口令码对接规范文档
+对接服务域名：https://v0v0.cc.cd
+适用客户端版本：HearthChat（package: com.familychat.admin）
+================================================================================
+
+一、对接定位与数据边界
+--------------------------------------------------------------------------------
+1. 仅负责「授权自建网络」解锁时的一次性口令码核销：
+   - 统一客户端安装后默认以普通成员模式直接进入主界面，无需首屏门禁。
+   - 当用户需要自建家庭主节点时，可前往「设置 → 授权自建网络」并输入一次性授权口令码。
+   - 客户端在点击确认激活后，仅向 `https://v0v0.cc.cd` 发起一次 HTTPS 校验请求；校验通过后
+     本地持久化已激活标记（`KEY_OTP_ACTIVATED = true`），后续无需重复联网校验。
+2. 零敏感数据回传原则：
+   - `https://v0v0.cc.cd` 仅生成和核销一次性激活口令码，不参与后续聊天、不存储用户任何
+     Tailscale OAuth Secret / API Key、Cloudflare Tunnel Token、家庭域名或成员名单。
+   - 普通家庭成员安装同一 HearthChat APK 后，无需连接 `https://v0v0.cc.cd`，直接在「设置」
+     中填写一次性 `HC2:` 入网码即可接入 `tsnet`；无法安装 APK 的 iPhone 设备则通过隧道
+     打开浏览器网页端，使用授权手机号 + 16 位口令码接入。
+
+--------------------------------------------------------------------------------
+二、客户端实际请求接口规范（必须 100% 严格匹配）
+--------------------------------------------------------------------------------
+1. 接口地址
+   POST https://v0v0.cc.cd/api/external/backend/activate
+
+   * 注意事项：
+     - 客户端强制要求 HTTPS（`http://` 会被直接拦截报错“授权服务仅支持 HTTPS 安全连接”）。
+     - 若需更换域名，可在打包时通过 GitHub Actions 变量或 Gradle 属性覆盖
+       `MANAGEMENT_PORTAL_URL`，客户端默认值为 `https://v0v0.cc.cd`。
+     - 客户端超时设置：连接超时 10 秒，读取超时 15 秒。
+
+2. 请求头（Headers）
+   Content-Type: application/json; charset=utf-8
+   Accept: application/json
+
+3. 请求体（JSON Body）
+   {
+     "passcode": "HC-ADM-9F3K-8X2M-4Q7P",
+     "deviceLabel": "Xiaomi 23116PN5BC"
+   }
+
+   字段说明：
+   - passcode    (string, 必填)：用户输入的授权口令码（客户端已执行 trim()，要求长度 >= 6）。
+   - deviceLabel (string, 可选)：客户端设备制造商与型号拼接字符串，例如
+                 "Xiaomi 23116PN5BC"，用于管理后台记录该口令被哪台手机激活。
+
+4. 成功响应（HTTP 200，或任意 2xx）
+   {
+     "ok": true,
+     "expiresAt": 1797321600000,
+     "error": ""
+   }
+
+   字段说明（与客户端 AdminOtpVerifyResponse 数据类对应）：
+   - ok        (boolean, 必填)：必须返回 true。注意：即使 HTTP 状态码为 200，只要 `ok`
+               为 false 或缺失，客户端都会判定为激活失败。
+   - expiresAt (number/long, 可选)：口令原定过期时间或激活时间戳（毫秒级 Unix 时间戳），
+               可为 null 或省略。
+   - error     (string, 可选)：成功时返回空字符串 "" 或省略。
+
+5. 失败响应（HTTP 400 / 401 / 403 / 404 / 409 / 410 / 429，或 HTTP 200 且 ok=false）
+   推荐返回格式（兼容客户端两种错误解析）：
+   {
+     "ok": false,
+     "error": "一次性授权口令无效、已过期或已被使用"
+   }
+
+   * 兼容格式：若仅返回 `{"error": "具体失败原因"}`（非 2xx 状态码），客户端也能正常提取
+     `error` 字段并直接展示给手机端用户。
+
+--------------------------------------------------------------------------------
+三、https://v0v0.cc.cd 服务端生成与核销逻辑要求
+--------------------------------------------------------------------------------
+1. 口令码生成建议
+   - 字符集与长度：建议使用密码学安全随机数生成 16~24 位大写字母+数字（建议剔除易混淆
+     字符 `0/O/1/I/L`），可分段格式化如 `HC-XXXX-XXXX-XXXX-XXXX`（满足客户端 >= 6 位
+     要求，且具备足够抗暴力破解强度）。
+   - 大小写与空格处理：建议服务端校验前对 `passcode` 做 `trim()`；是否忽略连字符或大小
+     写可根据运营习惯决定（若全大写生成，建议服务端统一转大写再比对以减少用户误输）。
+   - 存储方式：数据库建议存储口令的 SHA-256 哈希值（或加盐哈希）以及掩码预览（如
+     `HC-9F3K-****-4Q7P`），配合唯一索引防止重复生成。
+
+2. 数据库字段参考（passcodes / admin_licenses 表）
+   - id               主键
+   - code_hash        唯一索引，口令码哈希（或密文）
+   - code_preview     脱敏显示前缀/后缀，方便后台检索
+   - status           状态枚举：`unused`（未使用）/ `used`（已核销）/ `revoked`（已吊销）
+   - expires_at       过期时间戳（毫秒，NULL 表示永久有效直至核销）
+   - used_at          核销时间戳（毫秒）
+   - used_device      激活时传入的 `deviceLabel`
+   - used_ip          激活请求来源 IP（用于风控审计）
+   - note             运营备注（如客户称呼/订单号）
+   - created_at       生成时间
+
+3. 原子化单次核销（防并发一码多用）
+   * 必须使用数据库原子更新或事务行锁，禁止“先 SELECT 判断未使用，再 UPDATE 标记已用”，
+     否则两台手机同时提交同一个口令码会并发穿透！
+
+   SQLite / PostgreSQL / MySQL 原子核销 SQL 示例：
+   UPDATE admin_passcodes
+   SET status = 'used',
+       used_at = :nowMs,
+       used_device = :deviceLabel,
+       used_ip = :clientIp
+   WHERE code_hash = :codeHash
+     AND status = 'unused'
+     AND (expires_at IS NULL OR expires_at > :nowMs);
+
+   - 若受影响行数（affectedRows）== 1：返回 HTTP 200 + `{"ok": true, "expiresAt": ...}`。
+   - 若受影响行数 == 0：再查询具体状态（不存在 / 已使用 / 已过期 / 已吊销），返回 HTTP 400
+     或 409/410 + `{"ok": false, "error": "明确中文错误提示"}`。
+
+4. 安全与防刷建议
+   - 接口限流：对 `POST /api/external/backend/activate` 按来源 IP（及 UA）做严格限流，
+     例如单 IP 每分钟最多 10 次失败尝试，防止恶意枚举口令码。
+   - HTTPS 证书：确保 `https://v0v0.cc.cd` TLS 证书链完整、支持 TLS 1.2/1.3，避免安卓
+     `HttpURLConnection` 校验证书失败。
+   - 无需 CORS（安卓原生 `HttpURLConnection` 直接请求），但若网页后台同域调用生成接口，
+     管理端后台生成接口必须加上管理员登录态或鉴权 Token 保护，切勿公开暴露生成接口。
+
+--------------------------------------------------------------------------------
+四、管理后台（https://v0v0.cc.cd）配套功能建议（供自身运营使用）
+--------------------------------------------------------------------------------
+1. 生成口令接口（需后台管理员鉴权，如 Session / Bearer Token）：
+   - 支持单次生成或批量生成 N 个口令码；
+   - 支持设置有效期（如 24 小时、7 天、30 天或永不过期）与备注（客户标识）。
+2. 口令列表与吊销接口（需后台管理员鉴权）：
+   - 按状态筛选（未使用 / 已使用 / 已过期 / 已吊销）；
+   - 查看已激活设备的 `used_device` 与 `used_at`；
+   - 支持手动吊销未使用的口令码。
+
+--------------------------------------------------------------------------------
+五、联调测试命令（cURL 验证示例）
+--------------------------------------------------------------------------------
+1. 首次合法核销（预期成功）：
+   curl -i -X POST "https://v0v0.cc.cd/api/external/backend/activate" \
+     -H "Content-Type: application/json; charset=utf-8" \
+     -H "Accept: application/json" \
+     -d '{"passcode":"YOUR_GENERATED_PASSCODE","deviceLabel":"Test Pixel 8"}'
+
+   预期返回：
+   HTTP/2 200
+   {"ok":true,"expiresAt":1797321600000,"error":""}
+
+2. 同一口令第二次重复请求（预期失败）：
+   再次执行上面相同请求，预期返回：
+   HTTP/2 409
+   {"ok":false,"error":"该一次性授权口令已被使用"}
+
+3. 错误或过短口令测试（预期失败）：
+   curl -i -X POST "https://v0v0.cc.cd/api/external/backend/activate" \
+     -H "Content-Type: application/json; charset=utf-8" \
+     -H "Accept: application/json" \
+     -d '{"passcode":"INVALID_CODE","deviceLabel":"Test Pixel 8"}'
+
+   预期返回：
+   HTTP/2 404
+   {"ok":false,"error":"授权口令不存在或已失效"}
+================================================================================
