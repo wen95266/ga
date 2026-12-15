@@ -28,6 +28,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Server,
   Settings,
   Share2,
   ShieldCheck,
@@ -190,7 +191,7 @@ export interface VideoRoomParticipant {
 }
 
 type ClientScreenMode = 'chat' | 'admin' | 'connect';
-type MemberFeatureTab = 'chat' | 'contacts' | 'ai' | 'domains' | 'admin-console';
+type MemberFeatureTab = 'chat' | 'contacts' | 'ai' | 'profile' | 'domains' | 'admin-console';
 type PersonalAiSubTab = 'chat' | 'image' | 'music' | 'models';
 
 const VOICE_MSG_PREFIX = '__HEARTH_VOICE__:';
@@ -292,6 +293,22 @@ interface FrontendChatViewProps {
   onToggleMemoryOnlyChat?: (enabled: boolean) => void;
   onChangeLocalAutoCleanMinutes?: (minutes: number) => void;
   onClearAllLocalHistory?: () => void;
+  unifiedAppMode?: boolean;
+  hasAppLock?: boolean;
+  appLocked?: boolean;
+  onUnlockAppLock?: (pin: string) => string | null;
+  onLockAppLocally?: () => void;
+  onSetOrUpdateAppLock?: (currentPin: string, newPin: string) => string | null;
+  onDisableAppLock?: (currentPin: string) => string | null;
+  adminAuthorized?: boolean;
+  onVerifyAdminOtp?: (code: string, otpVerifyUrl?: string) => { ok: true } | { ok: false; error: string };
+  onUpdateNickname?: (nickname: string) => string | null;
+  selfHostedConsoleNode?: React.ReactNode;
+  selfHostedConsoleOpen?: boolean;
+  onOpenSelfHostedConsole?: () => void;
+  localHostFamilyName?: string;
+  localHostAdminAccount?: string;
+  onSwitchToLocalHost?: () => void;
 }
 
 const emptySubscribe = () => () => {};
@@ -801,6 +818,22 @@ export default function FrontendChatView({
   onToggleMemoryOnlyChat,
   onChangeLocalAutoCleanMinutes,
   onClearAllLocalHistory,
+  unifiedAppMode = false,
+  hasAppLock = false,
+  appLocked = false,
+  onUnlockAppLock,
+  onLockAppLocally,
+  onSetOrUpdateAppLock,
+  onDisableAppLock,
+  adminAuthorized = false,
+  onVerifyAdminOtp,
+  onUpdateNickname,
+  selfHostedConsoleNode,
+  selfHostedConsoleOpen = false,
+  onOpenSelfHostedConsole,
+  localHostFamilyName = '',
+  localHostAdminAccount = '',
+  onSwitchToLocalHost,
 }: FrontendChatViewProps) {
   const hydrated = useIsHydrated();
   const activeAccount = savedAccounts.find((a) => a.accountKey === activeAccountKey) ?? null;
@@ -900,7 +933,33 @@ export default function FrontendChatView({
   const [confirmClearLocalAll, setConfirmClearLocalAll] = useState(false);
   const [historyPolicyNotice, setHistoryPolicyNotice] = useState<string | null>(null);
 
-  // Member Tabs: Chat | Contacts & Invite-Only Video | Personal AI Studio (+ Admin-only Domains & Console)
+  // Unified App Lock + Profile Settings + OTP Authorization state
+  const [appLockUnlockInput, setAppLockUnlockInput] = useState('');
+  const [appLockUnlockError, setAppLockUnlockError] = useState<string | null>(null);
+  const activeUserKey = currentUser?.id ?? 'anon';
+  const [nicknameEditState, setNicknameEditState] = useState<{ userId: string; value: string } | null>(null);
+  const nicknameDraft =
+    nicknameEditState?.userId === activeUserKey ? nicknameEditState.value : (currentUser?.displayName ?? '');
+  const [nicknameNotice, setNicknameNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [profileEnrollCodeInput, setProfileEnrollCodeInput] = useState('');
+  const [profileEnrollNotice, setProfileEnrollNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [appLockCurrentPin, setAppLockCurrentPin] = useState('');
+  const [appLockNewPin, setAppLockNewPin] = useState('');
+  const [appLockConfirmPin, setAppLockConfirmPin] = useState('');
+  const [appLockNotice, setAppLockNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showDisableAppLockModal, setShowDisableAppLockModal] = useState(false);
+  const [disableAppLockPin, setDisableAppLockPin] = useState('');
+  const [disableAppLockError, setDisableAppLockError] = useState<string | null>(null);
+  const [showOtpModal, setShowOtpModal] = useState(false);
+  const [otpCodeInput, setOtpCodeInput] = useState('');
+  const [otpVerifyUrlInput, setOtpVerifyUrlInput] = useState('https://v0v0.cc.cd');
+  const [showOtpUrlField, setShowOtpUrlField] = useState(false);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [showAdminPinGateModal, setShowAdminPinGateModal] = useState(false);
+  const [adminPinGateInput, setAdminPinGateInput] = useState('');
+  const [adminPinGateError, setAdminPinGateError] = useState<string | null>(null);
+
+  // Member Tabs: Chat | Contacts & Invite-Only Video | Personal AI Studio | Profile & Node Settings
   const [memberTab, setMemberTab] = useState<MemberFeatureTab>(() => {
     if (defaultMemberTab === 'admin-console' && !adminConsoleContent) return 'chat';
     if (defaultMemberTab === 'domains' && !effectiveShowDomainsTab) return 'chat';
@@ -908,7 +967,9 @@ export default function FrontendChatView({
   });
   const effectiveMemberTab: MemberFeatureTab =
     memberTab === 'domains' && !effectiveShowDomainsTab
-      ? 'chat'
+      ? unifiedAppMode
+        ? 'profile'
+        : 'chat'
       : memberTab === 'admin-console' && !adminConsoleContent
         ? 'chat'
         : memberTab;
@@ -1476,6 +1537,86 @@ export default function FrontendChatView({
     setPersonalChatInput('');
   };
 
+  const handleRequestOpenSelfHosted = () => {
+    if (!onVerifyAdminOtp) return;
+    if (!adminAuthorized) {
+      setOtpError(null);
+      setOtpCodeInput('');
+      setShowOtpModal(true);
+      return;
+    }
+    if (hasAppLock && onUnlockAppLock) {
+      setAdminPinGateError(null);
+      setAdminPinGateInput('');
+      setShowAdminPinGateModal(true);
+      return;
+    }
+    onOpenSelfHostedConsole?.();
+  };
+
+  // ==========================================
+  // GATE 0: App Lock Unlock Screen
+  // ==========================================
+  if (appLocked && onUnlockAppLock) {
+    return (
+      <div className="bg-[#F6F7F5] min-h-[calc(100vh-3.5rem)] flex items-center justify-center p-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const err = onUnlockAppLock(appLockUnlockInput);
+            if (err) {
+              setAppLockUnlockError(err);
+              return;
+            }
+            setAppLockUnlockInput('');
+            setAppLockUnlockError(null);
+          }}
+          className="w-full max-w-sm bg-white rounded-2xl border border-[#E1E5E0] p-6 space-y-4 text-center"
+        >
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#0F6E63]/10 text-[#0F6E63] flex items-center justify-center">
+            <Lock className="w-7 h-7" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-lg font-bold text-[#111827]">HearthChat 应用锁已开启</h2>
+            <p className="text-xs text-[#5D6660] leading-relaxed">
+              {currentUser?.displayName
+                ? `当前成员：${currentUser.displayName} · tsnet 通道保持在线，请输入本机应用锁密码解锁。`
+                : '请输入您设置的本机应用锁密码以查看聊天内容与设置。'}
+            </p>
+          </div>
+          <input
+            type="password"
+            value={appLockUnlockInput}
+            onChange={(e) => {
+              setAppLockUnlockInput(e.target.value);
+              setAppLockUnlockError(null);
+            }}
+            placeholder="输入本机应用锁密码（演示默认 1234）"
+            className="w-full h-11 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-sm text-center"
+          />
+          {appLockUnlockError && (
+            <div className="text-xs font-medium text-[#B91C1C] bg-[#FEE2E2] rounded-xl px-3 py-2">
+              {appLockUnlockError}
+            </div>
+          )}
+          <button
+            type="submit"
+            className="w-full h-11 rounded-xl bg-[#0F6E63] hover:bg-[#0C5A50] text-white text-sm font-semibold transition-colors"
+          >
+            解锁进入 HearthChat
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  // ==========================================
+  // OVERLAY: Embedded Self-Hosted Admin Console (from Settings -> 授权自建网络)
+  // ==========================================
+  if (selfHostedConsoleOpen && selfHostedConsoleNode) {
+    return <div className="min-h-[calc(100vh-3.5rem)] bg-[#F6F7F5]">{selfHostedConsoleNode}</div>;
+  }
+
   // ==========================================
   // SCREEN 1: Connect & Enroll Screen
   // ==========================================
@@ -1738,6 +1879,22 @@ export default function FrontendChatView({
               >
                 连接 tsnet 并进入家庭
               </button>
+
+              {unifiedAppMode && onVerifyAdminOtp && (
+                <div className="pt-3 border-t border-[#E1E5E0] flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-[#5D6660]">
+                    {adminAuthorized ? '本机已授权自建网络管理中心' : '需要创建自己的家庭主节点与管理成员？'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRequestOpenSelfHosted}
+                    className="px-3 h-9 rounded-xl border border-[#1E3A5F]/30 bg-[#1E3A5F]/5 hover:bg-[#1E3A5F]/10 text-xs font-semibold text-[#1E3A5F] inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Server className="w-3.5 h-3.5" />
+                    {adminAuthorized ? '进入自建网络管理中心' : '输入口令码授权自建网络'}
+                  </button>
+                </div>
+              )}
             </form>
           ) : (
             <>
@@ -2797,15 +2954,23 @@ export default function FrontendChatView({
   // ==========================================
   // SCREEN 3: Main Member Workspace (Sidebar + Clean Workspace + Mobile Bottom Nav)
   // ==========================================
-  const navItems: Array<{ id: MemberFeatureTab; label: string; icon: typeof MessageSquare }> = [
-    { id: 'chat', label: '加密聊天', icon: MessageSquare },
-    { id: 'contacts', label: '联系人', icon: Users },
-    { id: 'ai', label: 'AI 工坊', icon: Sparkles },
-    ...(effectiveShowDomainsTab ? [{ id: 'domains' as const, label: '域名与我', icon: Globe }] : []),
-    ...(adminConsoleContent && !memberOnlyMode
-      ? [{ id: 'admin-console' as const, label: adminConsoleLabel, icon: Settings }]
-      : []),
-  ];
+  const navItems: Array<{ id: MemberFeatureTab; label: string; icon: typeof MessageSquare }> =
+    unifiedAppMode
+      ? [
+          { id: 'chat', label: '聊天', icon: MessageSquare },
+          { id: 'contacts', label: '联系人与视频', icon: Users },
+          { id: 'ai', label: 'AI 工坊', icon: Sparkles },
+          { id: 'profile', label: '设置与节点', icon: Settings },
+        ]
+      : [
+          { id: 'chat', label: '加密聊天', icon: MessageSquare },
+          { id: 'contacts', label: '联系人', icon: Users },
+          { id: 'ai', label: 'AI 工坊', icon: Sparkles },
+          ...(effectiveShowDomainsTab ? [{ id: 'domains' as const, label: '域名与我', icon: Globe }] : []),
+          ...(adminConsoleContent && !memberOnlyMode
+            ? [{ id: 'admin-console' as const, label: adminConsoleLabel, icon: Settings }]
+            : []),
+        ];
 
   const handleAddBackupDomain = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2894,15 +3059,25 @@ export default function FrontendChatView({
             <div className="min-w-0 flex-1">
               <div className="text-xs font-bold text-[#111827] truncate">{currentUser?.displayName}</div>
               <div className="text-[11px] text-[#5D6660] truncate">
-                {canAccessQuickAdmin
-                  ? `管理员 · ${receivedFallbackDomains.length} 域名已存`
-                  : memberOnlyMode
-                    ? '家庭成员 · 本机已加锁'
+                {unifiedAppMode
+                  ? `${isAdmin ? '我自建的网络 · 管理员' : '已加入的网络 · 成员'}${hasAppLock ? ' · 应用锁已开启' : ''}`
+                  : canAccessQuickAdmin
+                    ? `管理员 · ${receivedFallbackDomains.length} 域名已存`
                     : '家庭成员 · 已接入加密空间'}
               </div>
             </div>
           </div>
-          {(onToggleMemoryOnlyChat || onChangeLocalAutoCleanMinutes || onClearAllLocalHistory) && (
+          {unifiedAppMode && hasAppLock && onLockAppLocally && (
+            <button
+              type="button"
+              onClick={onLockAppLocally}
+              className="w-full h-9 px-3 rounded-xl bg-[#E3F3F0] hover:bg-[#D1ECE7] text-xs font-semibold text-[#0F6E63] inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              锁定应用
+            </button>
+          )}
+          {!unifiedAppMode && (onToggleMemoryOnlyChat || onChangeLocalAutoCleanMinutes || onClearAllLocalHistory) && (
             <button
               type="button"
               onClick={() => {
@@ -2921,7 +3096,7 @@ export default function FrontendChatView({
               )}
             </button>
           )}
-          {!effectiveShowDomainsTab && onChangeMemberPin && (
+          {!unifiedAppMode && !effectiveShowDomainsTab && onChangeMemberPin && (
             <button
               type="button"
               onClick={() => {
@@ -2940,7 +3115,7 @@ export default function FrontendChatView({
             className="w-full h-9 px-3 rounded-xl border border-[#E1E5E0] hover:border-[#FECACA] hover:bg-[#FEF2F2] text-xs font-semibold text-[#5D6660] hover:text-[#B91C1C] inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
-            {memberOnlyMode ? '锁定应用' : '退出当前登录'}
+            退出当前登录
           </button>
         </div>
       </aside>
@@ -2967,7 +3142,18 @@ export default function FrontendChatView({
                 授权管理
               </button>
             )}
-            {(onToggleMemoryOnlyChat || onChangeLocalAutoCleanMinutes || onClearAllLocalHistory) && (
+            {unifiedAppMode && hasAppLock && onLockAppLocally && (
+              <button
+                type="button"
+                onClick={onLockAppLocally}
+                className="px-2.5 h-8 rounded-lg bg-[#E3F3F0] text-[#0F6E63] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                title="锁定应用"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                锁屏
+              </button>
+            )}
+            {!unifiedAppMode && (onToggleMemoryOnlyChat || onChangeLocalAutoCleanMinutes || onClearAllLocalHistory) && (
               <button
                 type="button"
                 onClick={() => {
@@ -2981,24 +3167,11 @@ export default function FrontendChatView({
                 <SlidersHorizontal className="w-4 h-4" />
               </button>
             )}
-            {!effectiveShowDomainsTab && onChangeMemberPin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPinChangeNotice(null);
-                  setShowChangePinModal(true);
-                }}
-                className="p-1.5 rounded-lg text-[#5D6660] hover:text-[#0F6E63]"
-                title={memberOnlyMode ? '修改本机应用锁' : '修改登录密码'}
-              >
-                <KeyRound className="w-4 h-4" />
-              </button>
-            )}
             <button
               type="button"
               onClick={onLogoutCurrentAccount}
               className="p-1.5 rounded-lg text-[#5D6660] hover:text-[#B91C1C]"
-              title={memberOnlyMode ? '锁定应用' : '退出登录'}
+              title="退出当前登录"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -4745,6 +4918,612 @@ export default function FrontendChatView({
           </div>
         )}
 
+        {/* TAB 4B: Unified Settings & Node Pane (ProfileAndDomainPane mirror) */}
+        {effectiveMemberTab === 'profile' && (
+          <div className="flex-1 p-4 sm:p-6">
+            <div className="max-w-3xl mx-auto space-y-4">
+              {/* 0. Switch Network Circle */}
+              <div className="bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-[#0F6E63]" />
+                  <h2 className="text-sm font-bold text-[#111827]">
+                    切换网络圈 / 账号（{orderedSavedAccounts.length}）
+                  </h2>
+                </div>
+                <p className="text-xs text-[#5D6660]">
+                  可同时保有已加入的亲友网络与自己授权的自建网络圈；点击即可一键切换（各网络 tsnet 通道相互隔离）。
+                </p>
+                <div className="space-y-2">
+                  {orderedSavedAccounts.map((acc) => {
+                    const isCurrent = acc.accountKey === activeAccountKey && acc.loggedIn;
+                    const isHostAcc = acc.isAdmin;
+                    const roleBadge = isHostAcc ? '我自建的网络 · 管理员' : '已加入的网络 · 成员';
+                    return (
+                      <div
+                        key={acc.accountKey}
+                        className={`rounded-xl border p-3 flex items-center justify-between gap-3 ${
+                          isCurrent
+                            ? 'bg-[#ECFDF5] border-[#A7F3D0]'
+                            : 'bg-[#FAFBF9] border-[#E1E5E0]'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-[#111827] truncate">
+                              {acc.familyName || 'HearthChat 网络'}
+                            </span>
+                            <span
+                              className={`text-xs font-semibold ${
+                                isHostAcc ? 'text-[#1E3A5F]' : 'text-[#0F6E63]'
+                              }`}
+                            >
+                              · {roleBadge}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#5D6660] truncate">
+                            我的身份：{acc.displayName} · {isHostAcc ? '本机自建节点' : 'tsnet 家庭专线'}
+                          </div>
+                        </div>
+                        {isCurrent ? (
+                          <span className="text-xs font-bold text-[#0F6E63] whitespace-nowrap shrink-0">
+                            当前网络
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSwitchSavedAccount(acc.accountKey)}
+                            className="px-3 h-8 rounded-lg border border-[#E1E5E0] bg-white hover:border-[#0F6E63] text-xs font-semibold text-[#111827] whitespace-nowrap shrink-0"
+                          >
+                            {acc.loggedIn ? '切换' : '进入登录'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {localHostAdminAccount &&
+                    !orderedSavedAccounts.some((a) => a.isAdmin) &&
+                    onSwitchToLocalHost && (
+                      <div className="rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] p-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-sm font-bold text-[#111827] truncate">
+                            {localHostFamilyName || '我的自建网络'}
+                          </div>
+                          <div className="text-[11px] text-[#5D6660]">
+                            我自建的网络 · 主管理员账号：{localHostAdminAccount}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onSwitchToLocalHost}
+                          className="px-3 h-8 rounded-lg border border-[#E1E5E0] bg-white hover:border-[#0F6E63] text-xs font-semibold text-[#111827] whitespace-nowrap shrink-0"
+                        >
+                          切至自建
+                        </button>
+                      </div>
+                    )}
+                </div>
+              </div>
+
+              {/* 1. My Nickname & Identity */}
+              <div className="bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#0F6E63]" />
+                  <h3 className="text-sm font-bold text-[#111827]">我的昵称与身份</h3>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!onUpdateNickname) return;
+                    const err = onUpdateNickname(nicknameDraft);
+                    setNicknameNotice(
+                      err
+                        ? { ok: false, text: err }
+                        : { ok: true, text: `已保存聊天昵称：${nicknameDraft.trim()}` }
+                    );
+                  }}
+                  className="flex flex-col sm:flex-row gap-2"
+                >
+                  <input
+                    type="text"
+                    value={nicknameDraft}
+                    onChange={(e) => {
+                      setNicknameEditState({ userId: activeUserKey, value: e.target.value });
+                      setNicknameNotice(null);
+                    }}
+                    placeholder="我的聊天昵称（支持与家人重名）"
+                    className="flex-1 h-10 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-sm"
+                  />
+                  <button
+                    type="submit"
+                    className="h-10 px-4 rounded-xl bg-[#0F6E63] hover:bg-[#0C5A50] text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                  >
+                    保存昵称
+                  </button>
+                </form>
+                {nicknameNotice && (
+                  <div
+                    className={`text-xs font-medium px-3 py-2 rounded-xl ${
+                      nicknameNotice.ok ? 'bg-[#E3F3F0] text-[#0F6E63]' : 'bg-[#FEE2E2] text-[#B91C1C]'
+                    }`}
+                  >
+                    {nicknameNotice.text}
+                  </div>
+                )}
+                <div className="text-xs text-[#0F6E63] font-medium">
+                  当前传输通道：{isAdmin ? '本机自建节点 · tsnet 直连 / 隧道守护中' : 'tsnet 家庭专线直连'}
+                </div>
+                <div className="text-[11px] text-[#5D6660]">
+                  {(adminAuthorized || isAdmin)
+                    ? `当前主用地址：${resolvedActiveDomain}`
+                    : receivedFallbackDomains.length > 0
+                      ? `兜底域名：已后台自动接收并加密存储 ${receivedFallbackDomains.length} 条（失联自动切换）`
+                      : '兜底域名：主端配置隧道后将经 tsnet 自动推送存储'}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {hasAppLock && onLockAppLocally && (
+                    <button
+                      type="button"
+                      onClick={onLockAppLocally}
+                      className="h-9 px-3.5 rounded-xl bg-[#0F6E63] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      锁定应用
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onLogoutCurrentAccount}
+                    className="h-9 px-3.5 rounded-xl border border-[#E1E5E0] bg-white hover:border-[#FECACA] hover:text-[#B91C1C] text-xs font-semibold text-[#5D6660] inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    {isAdmin ? '退出管理员登录' : '退出当前登录'}
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Join Another Network (Single-use HC2 / tskey-auth) */}
+              {onConnectWithTsnetCode && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setProfileEnrollNotice(null);
+                    const res = onConnectWithTsnetCode({
+                      code: profileEnrollCodeInput,
+                      displayName: nicknameDraft,
+                      appLockPin: '',
+                    });
+                    if (!res.ok) {
+                      setProfileEnrollNotice({ ok: false, text: res.error });
+                      return;
+                    }
+                    setProfileEnrollCodeInput('');
+                    setProfileEnrollNotice({ ok: true, text: '已核销授权码并加入新网络圈，可在上方随时切换。' });
+                  }}
+                  className="bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-[#0F6E63]" />
+                    <h3 className="text-sm font-bold text-[#111827]">加入他人网络圈（一次性授权码）</h3>
+                  </div>
+                  <p className="text-xs text-[#5D6660] leading-relaxed">
+                    粘贴亲友发放的一次性 HC2: 或 tskey-auth- 授权码即可加入对方网络；即使本机已自建网络，也可加入其它朋友的网络圈并在上方「切换网络圈」切换。
+                  </p>
+                  {availableBackendTargets.some((t) => t.unusedHc2Code) && (
+                    <div className="flex flex-wrap gap-2">
+                      {availableBackendTargets.map(
+                        (target) =>
+                          target.unusedHc2Code && (
+                            <button
+                              key={`profile-hc2-${target.familyKey}`}
+                              type="button"
+                              onClick={() => setProfileEnrollCodeInput(target.unusedHc2Code!)}
+                              className="px-3 py-1.5 rounded-lg border border-[#A7F3D0] bg-[#E3F3F0] hover:border-[#0F6E63] text-xs font-semibold text-[#0F6E63] inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              填入授权码 · {target.unusedHc2Label ?? target.familyName}
+                            </button>
+                          )
+                      )}
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    value={profileEnrollCodeInput}
+                    onChange={(e) => {
+                      setProfileEnrollCodeInput(e.target.value);
+                      setProfileEnrollNotice(null);
+                    }}
+                    placeholder="粘贴 HC2: 或 tskey-auth-..."
+                    className="w-full h-10 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs font-mono"
+                  />
+                  {profileEnrollNotice && (
+                    <div
+                      className={`text-xs font-medium px-3 py-2 rounded-xl ${
+                        profileEnrollNotice.ok
+                          ? 'bg-[#E3F3F0] text-[#0F6E63]'
+                          : 'bg-[#FEE2E2] text-[#B91C1C]'
+                      }`}
+                    >
+                      {profileEnrollNotice.text}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={!profileEnrollCodeInput.trim()}
+                    className="w-full h-10 rounded-xl bg-[#0F6E63] hover:bg-[#0C5A50] disabled:opacity-45 text-white text-xs font-semibold transition-colors"
+                  >
+                    加入网络圈（tsnet）
+                  </button>
+                </form>
+              )}
+
+              {/* 3. Authorize Self-Hosted Network (OTP-Unlocked Admin Entry) */}
+              {onVerifyAdminOtp && (
+                <div
+                  className={`bg-white rounded-2xl border p-5 space-y-3 ${
+                    adminAuthorized ? 'border-[#A7F3D0]' : 'border-[#E1E5E0]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck
+                        className={`w-5 h-5 ${adminAuthorized ? 'text-[#0F6E63]' : 'text-[#1E3A5F]'}`}
+                      />
+                      <h3 className="text-sm font-bold text-[#111827]">授权自建网络</h3>
+                    </div>
+                    <span
+                      className={`text-xs font-semibold ${
+                        adminAuthorized ? 'text-[#0F6E63]' : 'text-[#1E3A5F]'
+                      }`}
+                    >
+                      {adminAuthorized ? '已授权' : '需口令授权'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#5D6660] leading-relaxed">
+                    {adminAuthorized
+                      ? hasAppLock
+                        ? '本机自建网络与管理能力已激活；开启本机应用锁后，每次进入管理中心均需校验应用锁密码。'
+                        : '本机自建网络与管理能力已激活，可在此进入主控台配置域名、隧道、签发 HC2 / 16 位 iPhone 口令、ACL 与主备协同。'
+                      : '需要自建家庭主节点与管理家庭成员时，点击下方输入管理员一次性口令码即可激活自建网络管理功能；普通成员加入无需授权此项。'}
+                  </p>
+                  {!adminAuthorized && !isAdmin && (
+                    <div className="rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-2 text-[11px] text-[#0F6E63]">
+                      当前您已加入他人网络。如果您也注册了 Tailscale 或自建了 Headscale，仍可在下方授权并建立自己的自建网络圈，之后可在上方「切换网络圈」随时切换。
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleRequestOpenSelfHosted}
+                    className={`w-full h-11 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                      adminAuthorized
+                        ? 'bg-[#0F6E63] hover:bg-[#0C5A50]'
+                        : 'bg-[#1E3A5F] hover:bg-[#162C49]'
+                    }`}
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    {adminAuthorized ? '进入自建网络管理中心' : '输入口令码授权自建网络'}
+                  </button>
+                </div>
+              )}
+
+              {/* 4. Independent Local App Lock Settings */}
+              {onSetOrUpdateAppLock && (
+                <div className="bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Lock className="w-4 h-4 text-[#0F6E63]" />
+                      <h3 className="text-sm font-bold text-[#111827]">本机应用锁</h3>
+                    </div>
+                    <span className={`text-xs font-semibold ${hasAppLock ? 'text-[#0F6E63]' : 'text-[#5D6660]'}`}>
+                      {hasAppLock ? '已开启' : '未开启'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#5D6660]">
+                    可随时独立开启、修改或关闭本机应用锁，保护本机聊天内容与「授权自建网络」入口。
+                  </p>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (appLockNewPin.trim().length < 4) {
+                        setAppLockNotice({ ok: false, text: '新应用锁密码至少需要 4 位' });
+                        return;
+                      }
+                      if (appLockNewPin !== appLockConfirmPin) {
+                        setAppLockNotice({ ok: false, text: '两次输入的应用锁密码不一致' });
+                        return;
+                      }
+                      const err = onSetOrUpdateAppLock(hasAppLock ? appLockCurrentPin : '', appLockNewPin.trim());
+                      if (err) {
+                        setAppLockNotice({ ok: false, text: err });
+                        return;
+                      }
+                      setAppLockCurrentPin('');
+                      setAppLockNewPin('');
+                      setAppLockConfirmPin('');
+                      setAppLockNotice({
+                        ok: true,
+                        text: hasAppLock ? '本机应用锁密码已更新' : '已开启本机应用锁',
+                      });
+                    }}
+                    className="space-y-2.5"
+                  >
+                    <div className={`grid grid-cols-1 ${hasAppLock ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-2.5`}>
+                      {hasAppLock && (
+                        <input
+                          type="password"
+                          value={appLockCurrentPin}
+                          onChange={(e) => setAppLockCurrentPin(e.target.value)}
+                          placeholder="当前应用锁密码"
+                          className="h-10 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs"
+                        />
+                      )}
+                      <input
+                        type="password"
+                        value={appLockNewPin}
+                        onChange={(e) => setAppLockNewPin(e.target.value)}
+                        placeholder={hasAppLock ? '新应用锁密码（至少 4 位）' : '设置应用锁密码（至少 4 位）'}
+                        className="h-10 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs"
+                      />
+                      <input
+                        type="password"
+                        value={appLockConfirmPin}
+                        onChange={(e) => setAppLockConfirmPin(e.target.value)}
+                        placeholder="确认应用锁密码"
+                        className="h-10 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs"
+                      />
+                    </div>
+                    {appLockNotice && (
+                      <div
+                        className={`text-xs font-medium px-3 py-2 rounded-xl ${
+                          appLockNotice.ok ? 'bg-[#E3F3F0] text-[#0F6E63]' : 'bg-[#FEE2E2] text-[#B91C1C]'
+                        }`}
+                      >
+                        {appLockNotice.text}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="submit"
+                        className="h-9 px-4 rounded-xl bg-[#0F6E63] hover:bg-[#0C5A50] text-white text-xs font-semibold transition-colors"
+                      >
+                        {hasAppLock ? '修改应用锁密码' : '开启本机应用锁'}
+                      </button>
+                      {hasAppLock && onLockAppLocally && (
+                        <button
+                          type="button"
+                          onClick={onLockAppLocally}
+                          className="h-9 px-3.5 rounded-xl border border-[#E1E5E0] bg-white hover:border-[#0F6E63] text-xs font-semibold text-[#111827]"
+                        >
+                          立即锁屏
+                        </button>
+                      )}
+                      {hasAppLock && onDisableAppLock && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDisableAppLockPin('');
+                            setDisableAppLockError(null);
+                            setShowDisableAppLockModal(true);
+                          }}
+                          className="h-9 px-3.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-xs font-semibold text-[#B91C1C]"
+                        >
+                          关闭本机应用锁
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {/* 5. Chat History & Privacy Storage Settings */}
+              {(onToggleMemoryOnlyChat || onChangeLocalAutoCleanMinutes || onClearAllLocalHistory) && (
+                <div className="bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#111827]">聊天记录与隐私存储设置</h3>
+                    <p className="text-xs text-[#5D6660] mt-0.5">
+                      控制本机分布式消息及私聊记录的留存方式；私密频道仍按家庭规则由主节点加密保管。
+                    </p>
+                  </div>
+
+                  {onToggleMemoryOnlyChat && (
+                    <div className="rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] p-3.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#111827]">
+                          只用内存聊天（不落盘·下线即空）
+                        </div>
+                        <div className="text-[11px] text-[#5D6660] mt-0.5 leading-relaxed">
+                          开启后普通频道与私聊仅保留在内存，退出登录、切换账号或下线后不保留任何记录。
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={memoryOnlyChat}
+                        onClick={() => onToggleMemoryOnlyChat(!memoryOnlyChat)}
+                        className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                          memoryOnlyChat ? 'bg-[#0F6E63]' : 'bg-[#CBD5E1]'
+                        }`}
+                      >
+                        <span
+                          className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                            memoryOnlyChat ? 'translate-x-5.5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )}
+
+                  {onChangeLocalAutoCleanMinutes && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-[#111827]">定时自动清理本机记录</div>
+                      <div className="flex flex-wrap gap-2">
+                        {[
+                          { min: 0, label: '关闭' },
+                          { min: 15, label: '15分钟' },
+                          { min: 60, label: '1小时' },
+                          { min: 1440, label: '24小时' },
+                          { min: 10080, label: '7天' },
+                          { min: 43200, label: '30天' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.min}
+                            type="button"
+                            onClick={() => onChangeLocalAutoCleanMinutes(opt.min)}
+                            className={`h-9 px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                              localAutoCleanMinutes === opt.min
+                                ? 'bg-[#E3F3F0] border-[#0F6E63] text-[#0F6E63]'
+                                : 'bg-[#FAFBF9] border-[#E1E5E0] text-[#5D6660] hover:border-[#0F6E63]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {onClearAllLocalHistory && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmClearLocalAll(true);
+                        setShowHistorySettingsModal(true);
+                      }}
+                      className="h-10 px-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      立即清空本机全部分布式聊天记录
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* 6. Admin-only Domain Storage & Safari URL (Visible when authorized or admin) */}
+              {(adminAuthorized || isAdmin) && (
+                <>
+                  <div className="bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-[#111827]">域名接收与加密兜底存储</h3>
+                        <p className="text-xs text-[#5D6660] mt-0.5">
+                          已缓存 {receivedFallbackDomains.length} 个主备 HTTPS 域名，主线失联自动探测切换。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = onProbeFallbackFailover();
+                          setDomainNotice({ ok: res.ok, text: res.message });
+                        }}
+                        className="h-9 px-3 rounded-xl bg-[#0F6E63] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        探测并切换兜底
+                      </button>
+                    </div>
+                    {domainNotice && (
+                      <div
+                        className={`text-xs font-medium px-3 py-2 rounded-xl ${
+                          domainNotice.ok ? 'bg-[#E3F3F0] text-[#0F6E63]' : 'bg-[#FEE2E2] text-[#B91C1C]'
+                        }`}
+                      >
+                        {domainNotice.text}
+                      </div>
+                    )}
+                    <div className="rounded-xl bg-[#FAFBF9] border border-[#E1E5E0] p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-[#5D6660]">Apple iPhone Safari 免装网页入口</div>
+                        <div className="font-mono text-xs font-bold text-[#111827] break-all">
+                          {safariWebUrl}/
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => triggerCopy('safari-url', `${safariWebUrl}/`)}
+                        className="px-3 h-8 rounded-lg bg-[#0F6E63] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        {copiedKey === 'safari-url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedKey === 'safari-url' ? '已复制 Safari 地址' : '复制 Safari 网址'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {onChangeMemberPin && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!currentPinInput) {
+                          setPinChangeNotice({ ok: false, text: '请输入当前登录密码' });
+                          return;
+                        }
+                        if (newPinInput.trim().length < 4) {
+                          setPinChangeNotice({ ok: false, text: '新登录密码至少需要 4 位' });
+                          return;
+                        }
+                        if (newPinInput !== confirmNewPinInput) {
+                          setPinChangeNotice({ ok: false, text: '两次输入的新密码不一致' });
+                          return;
+                        }
+                        const err = onChangeMemberPin(currentPinInput, newPinInput.trim());
+                        if (err) {
+                          setPinChangeNotice({ ok: false, text: err });
+                          return;
+                        }
+                        setCurrentPinInput('');
+                        setNewPinInput('');
+                        setConfirmNewPinInput('');
+                        setPinChangeNotice({ ok: true, text: '管理员密码已更新并同步本机账号凭证' });
+                      }}
+                      className="bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-3"
+                    >
+                      <h3 className="text-sm font-bold text-[#111827]">修改管理员密码</h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <input
+                          type="password"
+                          value={currentPinInput}
+                          onChange={(e) => setCurrentPinInput(e.target.value)}
+                          placeholder="当前密码"
+                          className="h-10 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs"
+                        />
+                        <input
+                          type="password"
+                          value={newPinInput}
+                          onChange={(e) => setNewPinInput(e.target.value)}
+                          placeholder="新密码（至少 4 位）"
+                          className="h-10 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs"
+                        />
+                        <input
+                          type="password"
+                          value={confirmNewPinInput}
+                          onChange={(e) => setConfirmNewPinInput(e.target.value)}
+                          placeholder="确认新密码"
+                          className="h-10 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs"
+                        />
+                      </div>
+                      {pinChangeNotice && (
+                        <div
+                          className={`text-xs font-medium px-3 py-2 rounded-xl ${
+                            pinChangeNotice.ok ? 'bg-[#E3F3F0] text-[#0F6E63]' : 'bg-[#FEE2E2] text-[#B91C1C]'
+                          }`}
+                        >
+                          {pinChangeNotice.text}
+                        </div>
+                      )}
+                      <button
+                        type="submit"
+                        className="h-9 px-4 rounded-xl bg-[#1E3A5F] hover:bg-[#162C49] text-white text-xs font-semibold transition-colors"
+                      >
+                        确认修改密码
+                      </button>
+                    </form>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* TAB 5: Admin Settings Console (Only rendered when Admin shell passes adminConsoleContent) */}
         {effectiveMemberTab === 'admin-console' && adminConsoleContent && (
           <div className="flex-1 min-w-0">
@@ -5350,6 +6129,230 @@ export default function FrontendChatView({
               </div>
             )}
           </div>
+        </div>
+      )}
+      {/* OTP Self-Hosted Network Authorization Modal */}
+      {showOtpModal && onVerifyAdminOtp && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setOtpError(null);
+              const res = onVerifyAdminOtp(otpCodeInput, otpVerifyUrlInput);
+              if (!res.ok) {
+                setOtpError(res.error);
+                return;
+              }
+              setShowOtpModal(false);
+              setOtpCodeInput('');
+              onOpenSelfHostedConsole?.();
+            }}
+            className="w-full max-w-md bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-[#1E3A5F]" />
+                <h3 className="text-base font-bold text-[#111827]">授权自建网络 · 验证口令码</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOtpModal(false)}
+                className="p-1.5 rounded-lg text-[#5D6660] hover:bg-[#F0F2EE]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#5D6660] leading-relaxed">
+              输入一次性管理员授权口令以激活本机主节点与自建网络管理中心。验证通过并核销后，即可配置域名、Tunnel、签发成员 HC2 授权码及主备协同。
+            </p>
+            <input
+              type="text"
+              value={otpCodeInput}
+              onChange={(e) => {
+                setOtpCodeInput(e.target.value);
+                setOtpError(null);
+              }}
+              placeholder="输入一次性管理员授权口令"
+              className="w-full h-11 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-sm font-mono focus:outline-none focus:border-[#0F6E63]"
+            />
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#5D6660]">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span>演示口令：</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpCodeInput('HEARTH-2026-CODE-0001');
+                    setOtpError(null);
+                  }}
+                  className="font-mono hover:text-[#0F6E63] hover:underline"
+                >
+                  0001
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpCodeInput('HEARTH-2026-CODE-0002');
+                    setOtpError(null);
+                  }}
+                  className="font-mono hover:text-[#0F6E63] hover:underline"
+                >
+                  0002
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpCodeInput('USED-DEMO-CODE-999');
+                    setOtpError(null);
+                  }}
+                  className="font-mono hover:text-[#B91C1C] hover:underline"
+                >
+                  已用码
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOtpUrlField((v) => !v)}
+                className="hover:text-[#111827] whitespace-nowrap"
+              >
+                {showOtpUrlField ? '收起地址' : '校验地址'}
+              </button>
+            </div>
+            {showOtpUrlField && (
+              <input
+                type="text"
+                value={otpVerifyUrlInput}
+                onChange={(e) => setOtpVerifyUrlInput(e.target.value)}
+                placeholder="https://v0v0.cc.cd"
+                className="w-full h-10 px-3 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs font-mono"
+              />
+            )}
+            {otpError && (
+              <div className="text-xs font-medium text-[#B91C1C] bg-[#FEE2E2] rounded-xl px-3 py-2">
+                {otpError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowOtpModal(false)}
+                className="px-4 py-2 text-xs font-semibold text-[#5D6660]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#1E3A5F] hover:bg-[#162C49] text-white text-xs font-semibold transition-colors"
+              >
+                验证口令并进入管理中心
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* App Lock Gate Modal before Entering Self-Hosted Admin Console */}
+      {showAdminPinGateModal && onUnlockAppLock && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const err = onUnlockAppLock(adminPinGateInput);
+              if (err) {
+                setAdminPinGateError(err);
+                return;
+              }
+              setShowAdminPinGateModal(false);
+              setAdminPinGateInput('');
+              setAdminPinGateError(null);
+              onOpenSelfHostedConsole?.();
+            }}
+            className="w-full max-w-sm bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-4"
+          >
+            <h3 className="text-base font-bold text-[#111827]">验证本机应用锁</h3>
+            <p className="text-xs text-[#5D6660]">
+              当前已开启本机应用锁，请输入应用锁密码以进入「授权自建网络管理中心」。
+            </p>
+            <input
+              type="password"
+              value={adminPinGateInput}
+              onChange={(e) => {
+                setAdminPinGateInput(e.target.value);
+                setAdminPinGateError(null);
+              }}
+              placeholder="输入应用锁密码（演示默认 1234）"
+              className="w-full h-11 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-sm"
+            />
+            {adminPinGateError && <div className="text-xs text-[#B91C1C]">{adminPinGateError}</div>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAdminPinGateModal(false)}
+                className="px-4 py-2 text-xs font-semibold text-[#5D6660]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#0F6E63] text-white text-xs font-semibold"
+              >
+                确认进入
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Confirm Disable App Lock Modal */}
+      {showDisableAppLockModal && onDisableAppLock && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const err = onDisableAppLock(disableAppLockPin);
+              if (err) {
+                setDisableAppLockError(err);
+                return;
+              }
+              setShowDisableAppLockModal(false);
+              setDisableAppLockPin('');
+              setDisableAppLockError(null);
+              setAppLockNotice({ ok: true, text: '已关闭本机应用锁' });
+            }}
+            className="w-full max-w-sm bg-white rounded-2xl border border-[#E1E5E0] p-5 space-y-4"
+          >
+            <h3 className="text-base font-bold text-[#111827]">关闭本机应用锁</h3>
+            <p className="text-xs text-[#5D6660]">
+              验证当前应用锁密码后即可关闭，下次打开应用与进入管理中心将不再要求密码。
+            </p>
+            <input
+              type="password"
+              value={disableAppLockPin}
+              onChange={(e) => {
+                setDisableAppLockPin(e.target.value);
+                setDisableAppLockError(null);
+              }}
+              placeholder="当前应用锁密码"
+              className="w-full h-11 px-3.5 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-sm"
+            />
+            {disableAppLockError && <div className="text-xs text-[#B91C1C]">{disableAppLockError}</div>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDisableAppLockModal(false)}
+                className="px-4 py-2 text-xs font-semibold text-[#5D6660]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#B91C1C] text-white text-xs font-semibold"
+              >
+                确认关闭
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

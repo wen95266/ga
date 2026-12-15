@@ -268,6 +268,18 @@ interface BackendServerViewProps {
   onCopyToClipboard: (text: string) => void;
   embedded?: boolean;
   onToggleRegistrationLock?: (locked: boolean) => void;
+  controlUrl?: string;
+  hostTsTarget?: string;
+  onSaveMeshConfig?: (params: {
+    tailnet: string;
+    clientId: string;
+    clientSecret: string;
+    apiKey: string;
+    controlUrl: string;
+    hostTsTarget: string;
+  }) => void;
+  onBackToSettings?: () => void;
+  onEnterLocalChat?: () => void;
 }
 
 export default function BackendServerView({
@@ -316,6 +328,11 @@ export default function BackendServerView({
   onCopyToClipboard,
   embedded = false,
   onToggleRegistrationLock,
+  controlUrl = '',
+  hostTsTarget = 'hearth-family.ts.net',
+  onSaveMeshConfig,
+  onBackToSettings,
+  onEnterLocalChat,
 }: BackendServerViewProps) {
   const [activeSection, setActiveSection] = useState<AdminSettingSectionId>(() =>
     !consoleAdmin.hasPassword ? 'access' : 'domains'
@@ -362,7 +379,11 @@ export default function BackendServerView({
   // Primary/Standby Admin + Tailscale tsnet controls state
   const [tailnetInput, setTailnetInput] = useState('hearth-family.ts.net');
   const [oauthClientIdInput, setOauthClientIdInput] = useState('');
+  const [oauthClientSecretInput, setOauthClientSecretInput] = useState('');
   const [tailscaleApiInput, setTailscaleApiInput] = useState('');
+  const [controlUrlInput, setControlUrlInput] = useState(controlUrl);
+  const [hostTsTargetInput, setHostTsTargetInput] = useState(hostTsTarget);
+  const [meshSavedNotice, setMeshSavedNotice] = useState<string | null>(null);
   const [hc2MemberLabelInput, setHc2MemberLabelInput] = useState('妈妈手机');
   const [hca1ImportInput, setHca1ImportInput] = useState('');
   const [hca1Notice, setHca1Notice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -680,14 +701,23 @@ export default function BackendServerView({
     <div className={embedded ? 'bg-[#F6F7F5] flex flex-col' : 'bg-[#F6F7F5] min-h-[calc(100vh-3.5rem)] flex flex-col'}>
       {/* Top Bar */}
       <header className="bg-white border-b border-[#E1E5E0]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="min-w-0 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#0F6E63] flex items-center justify-center text-white shrink-0">
+            {onBackToSettings && (
+              <button
+                type="button"
+                onClick={onBackToSettings}
+                className="h-9 px-3 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] hover:border-[#0F6E63] text-xs font-semibold text-[#1E3A5F] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                ← 返回设置
+              </button>
+            )}
+            <div className="w-9 h-9 rounded-xl bg-[#1E3A5F] flex items-center justify-center text-white shrink-0">
               <Settings className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <div className="text-sm font-bold text-[#111827] truncate">
-                {server.familyName || 'HearthChat'} · 管理设置中心
+                {server.familyName || 'HearthChat'} · 授权自建网络管理中心
               </div>
               <div className="text-xs text-[#5D6660] truncate">
                 {adminRole === 'primary' ? '主用管理端 (家主机)' : '备用管理端 (随身机)'}
@@ -718,6 +748,16 @@ export default function BackendServerView({
                   );
                 })}
               </div>
+            )}
+            {onEnterLocalChat && (
+              <button
+                type="button"
+                onClick={onEnterLocalChat}
+                className="h-9 px-3 rounded-xl bg-[#0F6E63] hover:bg-[#0C5A50] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                进入自建网络聊天
+              </button>
             )}
             <button
               type="button"
@@ -765,8 +805,8 @@ export default function BackendServerView({
       <div className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 flex flex-col md:flex-row gap-5 items-start">
         {/* Desktop Settings Navigation Rail */}
         <aside className="hidden md:block w-64 shrink-0 bg-white rounded-2xl border border-[#E1E5E0] p-2.5 space-y-1 sticky top-20">
-          <div className="px-3 py-2 text-[11px] font-semibold text-[#5D6660] uppercase tracking-wider">
-            管理端设置项（可扩展注册）
+          <div className="px-3 py-2 text-xs font-semibold text-[#5D6660]">
+            管理端设置项
           </div>
           {ADMIN_SETTING_SECTIONS.map((sec) => {
             const Icon = sec.icon;
@@ -1659,7 +1699,7 @@ export default function BackendServerView({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] font-medium text-[#5D6660] mb-1">Tailnet 名称</label>
                     <input
@@ -1667,6 +1707,30 @@ export default function BackendServerView({
                       value={tailnetInput}
                       onChange={(e) => setTailnetInput(e.target.value)}
                       placeholder="默认 -"
+                      className="w-full h-10 px-3 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#5D6660] mb-1">
+                      Host tsnet 节点地址
+                    </label>
+                    <input
+                      type="text"
+                      value={hostTsTargetInput}
+                      onChange={(e) => setHostTsTargetInput(e.target.value)}
+                      placeholder="hearth-family.ts.net"
+                      className="w-full h-10 px-3 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#5D6660] mb-1">
+                      自建 Headscale Control URL（官方留空）
+                    </label>
+                    <input
+                      type="text"
+                      value={controlUrlInput}
+                      onChange={(e) => setControlUrlInput(e.target.value)}
+                      placeholder="官方 Tailscale 留空；自建如 https://hs.example.com"
                       className="w-full h-10 px-3 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs font-mono"
                     />
                   </div>
@@ -1684,25 +1748,69 @@ export default function BackendServerView({
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-[#5D6660] mb-1">
-                      OAuth Secret / API Key
+                      OAuth Client Secret
+                    </label>
+                    <input
+                      type="password"
+                      value={oauthClientSecretInput}
+                      onChange={(e) => setOauthClientSecretInput(e.target.value)}
+                      placeholder="tskey-client-..."
+                      className="w-full h-10 px-3 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#5D6660] mb-1">
+                      Tailscale / Headscale API Key
                     </label>
                     <input
                       type="password"
                       value={tailscaleApiInput}
                       onChange={(e) => setTailscaleApiInput(e.target.value)}
-                      placeholder="tskey-client-... / tskey-api-..."
+                      placeholder="tskey-api-... / Headscale API Key"
                       className="w-full h-10 px-3 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] text-xs font-mono"
                     />
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onPushAclPolicy?.(tailnetInput)}
-                  className="px-4 h-10 rounded-xl bg-[#0F6E63] hover:bg-[#0C5A50] text-white text-xs font-semibold whitespace-nowrap"
-                >
-                  一键推送 ACL (tag:hearth-admin / member)
-                </button>
+                {meshSavedNotice && (
+                  <div className="text-xs font-medium px-3 py-2 rounded-xl bg-[#E3F3F0] text-[#0F6E63]">
+                    {meshSavedNotice}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSaveMeshConfig?.({
+                        tailnet: tailnetInput,
+                        clientId: oauthClientIdInput,
+                        clientSecret: oauthClientSecretInput,
+                        apiKey: tailscaleApiInput,
+                        controlUrl: controlUrlInput,
+                        hostTsTarget: hostTsTargetInput,
+                      });
+                      setMeshSavedNotice(
+                        controlUrlInput.trim()
+                          ? `已保存自建 Headscale 控制面 (${controlUrlInput.trim()}) 与 tsnet 凭据到本机 Keystore`
+                          : '已保存 Tailscale OAuth / tsnet 凭据到本机加密 Keystore'
+                      );
+                    }}
+                    className="px-4 h-10 rounded-xl border border-[#E1E5E0] bg-[#FAFBF9] hover:border-[#0F6E63] text-xs font-semibold text-[#111827] whitespace-nowrap"
+                  >
+                    保存组网与控制面凭据
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onPushAclPolicy?.(tailnetInput);
+                      setMeshSavedNotice('已自动下发 tag:hearth-admin / tag:hearth-member 隔离 ACL 规则');
+                    }}
+                    className="px-4 h-10 rounded-xl bg-[#0F6E63] hover:bg-[#0C5A50] text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    一键推送 ACL (tag:hearth-admin / member)
+                  </button>
+                </div>
               </div>
 
               {/* Live Device List & Instant Kick */}

@@ -323,6 +323,8 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
                 ServerInfoDto(
                     familyId = saved.expectedFamilyId,
                     familyName = activeSavedEntry?.familyName?.ifBlank { saved.expectedFamilyId } ?: "HearthChat",
+                    memberCount = 0,
+                    roomCount = 0,
                     adminRegistered = true,
                     authorizedAdminAccount = saved.authorizedAccount,
                     primaryDomain = saved.serverUrl,
@@ -1900,6 +1902,8 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
             val effectiveServerInfo = liveServerInfo ?: ServerInfoDto(
                 familyId = switched.expectedFamilyId,
                 familyName = switched.familyName.ifBlank { switched.expectedFamilyId.ifBlank { "HearthChat" } },
+                memberCount = 0,
+                roomCount = 0,
                 adminRegistered = true,
                 authorizedAdminAccount = switched.authorizedAccount,
                 primaryDomain = switched.serverUrl,

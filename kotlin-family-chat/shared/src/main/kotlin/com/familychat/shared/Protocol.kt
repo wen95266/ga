@@ -387,8 +387,8 @@ object HearthProtocol {
 data class ServerInfoDto(
     val familyName: String,
     val version: String = "3.1.0",
-    val memberCount: Int,
-    val roomCount: Int,
+    val memberCount: Int = 0,
+    val roomCount: Int = 0,
     val familyId: String = "",
     val authorizedAdminAccount: String = "",
     val paired: Boolean = false,

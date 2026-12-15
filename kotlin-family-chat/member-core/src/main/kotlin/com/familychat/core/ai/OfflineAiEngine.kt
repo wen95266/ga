@@ -94,15 +94,15 @@ class OfflineAiEngine(context: Context) {
         get() = loadedModelId
 
     suspend fun loadModel(modelFile: File, modelId: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            modelMutex.withLock {
+        runCatching<Unit> {
+            modelMutex.withLock<Unit> {
                 val resolvedId = modelId ?: inferModelIdFromFileName(modelFile.name)
                 if (loadedModelPath == modelFile.absolutePath && llmInference != null) {
                     loadedModelId = resolvedId
                     runCatching {
                         db.configDao().setValue(ServerConfigEntity(KEY_AI_LAST_MODEL_ID, resolvedId))
                     }
-                    return@runCatching
+                    return@withLock Unit
                 }
                 runCatching { llmInference?.close() }
                 llmInference = null
@@ -119,6 +119,7 @@ class OfflineAiEngine(context: Context) {
                 runCatching {
                     db.configDao().setValue(ServerConfigEntity(KEY_AI_LAST_MODEL_ID, resolvedId))
                 }
+                Unit
             }
         }
     }

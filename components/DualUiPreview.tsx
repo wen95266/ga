@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Code2, Server, Smartphone } from 'lucide-react';
+import { Code2, Globe, Smartphone } from 'lucide-react';
 import FrontendChatView, {
   type AdminRole,
   type AuthorizedPhoneEntry,
@@ -20,7 +20,7 @@ import FrontendChatView, {
 import BackendServerView, { type ConsoleAdminState } from './BackendServerView';
 import ProjectSourceExplorer from './ProjectSourceExplorer';
 
-type ActiveInterface = 'frontend' | 'backend' | 'source';
+type ActiveInterface = 'frontend' | 'safari' | 'source';
 
 interface FamilyBackendInstance {
   key: string;
@@ -586,7 +586,7 @@ export default function DualUiPreview() {
   const [families, setFamilies] = useState<FamilyBackendInstance[]>(INITIAL_FAMILIES);
   const [distributedMessagesByMember, setDistributedMessagesByMember] =
     useState<Record<string, ChatMessage[]>>(INITIAL_DISTRIBUTED_MESSAGES);
-  const [selectedBackendKey, setSelectedBackendKey] = useState<string>('fam-1');
+  const [selectedBackendKey, setSelectedBackendKey] = useState<string>('fam-3');
   const activeBackendKey = selectedBackendKey;
   const [savedAccounts, setSavedAccounts] = useState<SavedFrontendAccount[]>(INITIAL_SAVED_ACCOUNTS);
   const [activeAccountKey, setActiveAccountKey] = useState<string>(INITIAL_SAVED_ACCOUNTS[0].accountKey);
@@ -597,6 +597,21 @@ export default function DualUiPreview() {
   const [memberChatPolicyByKey, setMemberChatPolicyByKey] = useState<
     Record<string, { memoryOnlyChat: boolean; localAutoCleanMinutes: number }>
   >({});
+
+  // Unified App Lock & OTP Self-Hosted Network State (mirrors ProfileAndDomainPane + AdminActivity)
+  const [appLockPin, setAppLockPin] = useState<string>('');
+  const [appLocked, setAppLocked] = useState<boolean>(false);
+  const [adminAuthorized, setAdminAuthorized] = useState<boolean>(false);
+  const [selfHostedConsoleOpen, setSelfHostedConsoleOpen] = useState<boolean>(false);
+  const [meshConfigByFamily, setMeshConfigByFamily] = useState<
+    Record<string, { controlUrl: string; hostTsTarget: string }>
+  >({
+    'fam-1': { controlUrl: '', hostTsTarget: 'hearth-family.ts.net' },
+    'fam-2': { controlUrl: '', hostTsTarget: 'hearth-beta.ts.net' },
+    'fam-3': { controlUrl: '', hostTsTarget: 'hearth-my-node.ts.net' },
+    'fam-4': { controlUrl: '', hostTsTarget: 'hearth-node4.ts.net' },
+  });
+  const [safariAccountKey, setSafariAccountKey] = useState<string>('4a9f2c10-8e3b-4d7a-9b12-100000000001::u-alex');
 
   // Member Encrypted Fallback Domain Vault (persisted in localStorage keyed by familyId)
   const [memberDomainVault, setMemberDomainVault] = useState<Record<string, string[]>>({
@@ -2091,16 +2106,107 @@ export default function DualUiPreview() {
     ...backendP2pIncomingMsgs,
   ].filter((msg, idx, arr) => arr.findIndex((m) => m.id === msg.id) === idx);
 
+  const verifySelfHostedOtp = (
+    rawCode: string,
+    otpVerifyUrl?: string
+  ): { ok: true } | { ok: false; error: string } => {
+    const cleanPasscode = rawCode.trim();
+    if (cleanPasscode.length < 6) {
+      return { ok: false, error: '请输入管理端发放的有效一次性口令码（至少 6 位）' };
+    }
+    if (usedActivationPasscodes.has(cleanPasscode)) {
+      return { ok: false, error: '口令服务端拦截：该口令码已被核销作废，无法重复授权' };
+    }
+    if (otpVerifyUrl?.trim()) {
+      setOtpVerifyUrlByFamily((prev) => ({
+        ...prev,
+        [activeBackendFamily.key]: otpVerifyUrl.trim(),
+      }));
+    }
+    setUsedActivationPasscodes((prev) => {
+      const next = new Set(prev);
+      next.add(cleanPasscode);
+      return next;
+    });
+    setAdminAuthorized(true);
+    setConsoleAdminByFamily((prev) => ({
+      ...prev,
+      [activeBackendFamily.key]: {
+        configured: true,
+        unlocked: true,
+        hasPassword: Boolean(consoleSecretByFamily[activeBackendFamily.key]),
+        username: activeConsoleAdmin.username,
+        displayName: activeConsoleAdmin.displayName,
+        error: null,
+      },
+    }));
+    updateFamily(activeBackendFamily.key, (fam) => ({
+      ...fam,
+      server: {
+        ...fam.server,
+        running: true,
+        paired: true,
+        familyName:
+          fam.server.familyName.startsWith('待激活后端') ? '我的自建家庭网络' : fam.server.familyName,
+      },
+    }));
+    return { ok: true };
+  };
+
   const backendConsoleNode = (
     <BackendServerView
       key={activeBackendFamily.key}
-      embedded={activeConsoleAdmin.unlocked}
+      embedded={true}
       server={activeBackendFamily.server}
       rooms={activeBackendFamily.rooms}
       messages={activeBackendFamily.messages}
       members={activeBackendFamily.members}
       consoleAdmin={activeConsoleAdmin}
       otpVerifyUrl={otpVerifyUrlByFamily[activeBackendFamily.key] ?? 'https://v0v0.cc.cd'}
+      controlUrl={meshConfigByFamily[activeBackendFamily.key]?.controlUrl ?? ''}
+      hostTsTarget={meshConfigByFamily[activeBackendFamily.key]?.hostTsTarget ?? 'hearth-family.ts.net'}
+      onSaveMeshConfig={(params) => {
+        setMeshConfigByFamily((prev) => ({
+          ...prev,
+          [activeBackendFamily.key]: {
+            controlUrl: params.controlUrl.trim(),
+            hostTsTarget: params.hostTsTarget.trim() || 'hearth-family.ts.net',
+          },
+        }));
+      }}
+      onBackToSettings={() => setSelfHostedConsoleOpen(false)}
+      onEnterLocalChat={() => {
+        const hostFam = activeBackendFamily;
+        const hostAdmin = hostFam.members.find((m) => m.isAdmin);
+        if (hostAdmin) {
+          const accKey = `${hostFam.server.boundFamilyId}::${hostAdmin.id}`;
+          setSavedAccounts((prev) => {
+            const exists = prev.some((a) => a.accountKey === accKey);
+            if (exists) return prev.map((a) => (a.accountKey === accKey ? { ...a, loggedIn: true } : a));
+            return [
+              {
+                accountKey: accKey,
+                familyKey: hostFam.key,
+                familyId: hostFam.server.boundFamilyId,
+                familyName: hostFam.server.familyName,
+                serverUrl: hostFam.server.tunnelPublicUrl || 'https://hearth-my-node.ts.net:3000',
+                fallbackDomains: hostFam.server.fallbackDomains ?? [],
+                userId: hostAdmin.id,
+                phone: hostAdmin.phone,
+                displayName: hostAdmin.displayName,
+                roleLabel: '管理员',
+                isAdmin: true,
+                passphrase: `auto-family-cipher-${hostFam.key}`,
+                loggedIn: true,
+              },
+              ...prev,
+            ];
+          });
+          setActiveAccountKey(accKey);
+        }
+        setSelfHostedConsoleOpen(false);
+        setActiveInterface('frontend');
+      }}
       familyOptions={families.map((f) => ({ key: f.key, label: f.server.familyName }))}
       selectedFamilyKey={activeBackendFamily.key}
       onSelectFamilyKey={setSelectedBackendKey}
@@ -2409,13 +2515,39 @@ export default function DualUiPreview() {
             members: nextMembers,
           };
         });
-        setSavedAccounts((prev) =>
-          prev.map((a) =>
-            a.familyKey === activeBackendFamily.key && a.isAdmin
-              ? { ...a, phone: cleanAdminAccount, displayName: resolvedAdminName }
-              : a
-          )
-        );
+        setSavedAccounts((prev) => {
+          const famId = activeBackendFamily.server.boundFamilyId;
+          const adminMemberId = `u-${cleanAdminAccount}`;
+          const nextAccKey = `${famId}::${adminMemberId}`;
+          const nextFamilyName =
+            activeBackendFamily.server.familyName && !activeBackendFamily.server.familyName.startsWith('待激活后端')
+              ? activeBackendFamily.server.familyName
+              : `${resolvedAdminName} 的自建网络`;
+          const newEntry: SavedFrontendAccount = {
+            accountKey: nextAccKey,
+            familyKey: activeBackendFamily.key,
+            familyId: famId,
+            familyName: nextFamilyName,
+            serverUrl: activeBackendFamily.server.tunnelPublicUrl || 'https://hearth-my-node.ts.net:3000',
+            fallbackDomains: activeBackendFamily.server.fallbackDomains ?? [],
+            userId: adminMemberId,
+            phone: cleanAdminAccount,
+            displayName: resolvedAdminName,
+            roleLabel: '管理员',
+            isAdmin: true,
+            passphrase: `auto-family-cipher-${activeBackendFamily.key}`,
+            loggedIn: true,
+          };
+          const hasHostEntry = prev.some((a) => a.familyKey === activeBackendFamily.key && a.isAdmin);
+          if (hasHostEntry) {
+            return prev.map((a) =>
+              a.familyKey === activeBackendFamily.key && a.isAdmin
+                ? { ...a, phone: cleanAdminAccount, displayName: resolvedAdminName, familyName: nextFamilyName }
+                : a
+            );
+          }
+          return [newEntry, ...prev];
+        });
         return null;
       }}
       onLoginConsoleAdmin={(account, password) => {
@@ -2567,6 +2699,76 @@ export default function DualUiPreview() {
     />
   );
 
+  const safariFam = families[0];
+  const safariFallbackDomains = mergeUniqueDomains(
+    [safariFam.server.tunnelPublicUrl ?? ''],
+    safariFam.server.fallbackDomains,
+    memberDomainVault[safariFam.server.boundFamilyId]
+  );
+  const safariActiveDomain =
+    activeDomainByFamily[safariFam.key] ||
+    safariFallbackDomains[0] ||
+    'https://chat-alpha.example.com';
+  const safariSavedAccounts: SavedFrontendAccount[] = safariFam.members.map((m) => ({
+    accountKey: `${safariFam.server.boundFamilyId}::${m.id}`,
+    familyKey: safariFam.key,
+    familyId: safariFam.server.boundFamilyId,
+    familyName: safariFam.server.familyName,
+    serverUrl: safariActiveDomain,
+    fallbackDomains: safariFallbackDomains,
+    userId: m.id,
+    phone: m.phone,
+    displayName: m.displayName,
+    roleLabel: m.roleLabel,
+    isAdmin: Boolean(m.isAdmin),
+    passphrase: `auto-family-cipher-${safariFam.key}`,
+    loggedIn: !Boolean(adminChatLoggedOutByFamily[`safari-${safariFam.key}-${m.id}`]),
+  }));
+  const activeSafariAccount =
+    safariSavedAccounts.find((a) => a.accountKey === safariAccountKey) ?? safariSavedAccounts[0] ?? null;
+  const activeSafariMember =
+    activeSafariAccount && activeSafariAccount.loggedIn
+      ? safariFam.members.find((m) => m.id === activeSafariAccount.userId) ?? null
+      : null;
+  const safariVisibleRooms = safariFam.rooms.filter((room) => {
+    if (room.id.startsWith('dm:')) {
+      return activeSafariMember ? (room.visibleMemberIds ?? []).includes(activeSafariMember.id) : false;
+    }
+    if (room.isPrivate) {
+      return activeSafariMember ? (room.visibleMemberIds ?? []).includes(activeSafariMember.id) : false;
+    }
+    if (room.visibleToAll !== false) return true;
+    if (activeSafariMember?.isAdmin) return true;
+    return activeSafariMember ? (room.visibleMemberIds ?? []).includes(activeSafariMember.id) : false;
+  });
+  const safariMemberStorageKey = activeSafariMember ? `${safariFam.key}::${activeSafariMember.id}` : '';
+  const safariChatPolicy = safariMemberStorageKey
+    ? (memberChatPolicyByKey[safariMemberStorageKey] ?? { memoryOnlyChat: false, localAutoCleanMinutes: 0 })
+    : { memoryOnlyChat: false, localAutoCleanMinutes: 0 };
+  const safariDistributedMsgs = activeSafariMember
+    ? (distributedMessagesByMember[safariMemberStorageKey] ?? [])
+    : [];
+  const combinedSafariMessages = [
+    ...safariFam.messages,
+    ...(standbyBufferMessagesByFamily[safariFam.key] ?? []),
+    ...safariDistributedMsgs,
+  ].filter((msg, idx, arr) => arr.findIndex((m) => m.id === msg.id) === idx);
+  const safariVideoParticipants: VideoRoomParticipant[] = [
+    ...(inVideoRoomByFamily[safariFam.key] && activeSafariMember
+      ? [
+          {
+            id: activeSafariMember.id,
+            displayName: activeSafariMember.displayName,
+            roleLabel: activeSafariMember.roleLabel,
+            micMuted: myVideoMicMuted,
+            camOff: myVideoCamOff,
+            isLocal: true,
+          },
+        ]
+      : []),
+    ...(remoteVideoPeersByFamily[safariFam.key] ?? []).filter((p) => p.id !== activeSafariMember?.id),
+  ];
+
   return (
     <div className="min-h-screen bg-[#F6F7F5] text-[#111827] flex flex-col">
       {/* Clean Top Mode Switcher */}
@@ -2574,7 +2776,7 @@ export default function DualUiPreview() {
         <div
           role="tablist"
           aria-label="HearthChat 功能界面切换"
-          className="inline-flex items-center gap-1 p-1 bg-[#F6F7F5] border border-[#E1E5E0] rounded-xl"
+          className="inline-flex items-center gap-1 p-1 bg-[#F6F7F5] border border-[#E1E5E0] rounded-xl overflow-x-auto max-w-full"
         >
           <button
             type="button"
@@ -2588,21 +2790,21 @@ export default function DualUiPreview() {
             }`}
           >
             <Smartphone className="w-4 h-4" />
-            HearthChat 客户端 (:admin-app)
+            HearthChat 统一客户端 (:admin-app)
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={activeInterface === 'backend'}
-            onClick={() => setActiveInterface('backend')}
+            aria-selected={activeInterface === 'safari'}
+            onClick={() => setActiveInterface('safari')}
             className={`inline-flex items-center gap-2 px-4 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              activeInterface === 'backend'
+              activeInterface === 'safari'
                 ? 'bg-[#0F6E63] text-white'
                 : 'text-[#5D6660] hover:text-[#111827]'
             }`}
           >
-            <Server className="w-4 h-4" />
-            授权自建网络 (主控中心)
+            <Globe className="w-4 h-4" />
+            iPhone Safari 免装网页端
           </button>
           <button
             type="button"
@@ -2633,9 +2835,71 @@ export default function DualUiPreview() {
             activeAccountKey={activeAccount?.accountKey ?? ''}
             activePassphrase={activeAccount?.passphrase ?? 'auto-family-cipher'}
             presets={memberPresets}
+            unifiedAppMode={true}
             allowQuickAdmin={false}
             showDomainsTab={false}
             memberOnlyMode={true}
+            hasAppLock={appLockPin.length > 0}
+            appLocked={appLocked}
+            onUnlockAppLock={(pin) => {
+              if (!appLockPin) return null;
+              if (pin.trim() !== appLockPin) {
+                return '本机应用锁密码不正确';
+              }
+              setAppLocked(false);
+              return null;
+            }}
+            onLockAppLocally={() => {
+              if (appLockPin) setAppLocked(true);
+            }}
+            onSetOrUpdateAppLock={(currentPin, newPin) => {
+              if (appLockPin && currentPin.trim() !== appLockPin) {
+                return '当前应用锁密码校验失败';
+              }
+              setAppLockPin(newPin.trim());
+              return null;
+            }}
+            onDisableAppLock={(currentPin) => {
+              if (appLockPin && currentPin.trim() !== appLockPin) {
+                return '当前应用锁密码校验失败';
+              }
+              setAppLockPin('');
+              setAppLocked(false);
+              return null;
+            }}
+            adminAuthorized={adminAuthorized}
+            onVerifyAdminOtp={verifySelfHostedOtp}
+            selfHostedConsoleNode={backendConsoleNode}
+            selfHostedConsoleOpen={selfHostedConsoleOpen}
+            onOpenSelfHostedConsole={() => setSelfHostedConsoleOpen(true)}
+            localHostFamilyName={activeBackendFamily.server.familyName}
+            localHostAdminAccount={activeBackendFamily.server.authorizedAdminAccount}
+            onSwitchToLocalHost={() => {
+              const hostAdmin = activeBackendFamily.members.find((m) => m.isAdmin);
+              if (hostAdmin) {
+                const accKey = `${activeBackendFamily.server.boundFamilyId}::${hostAdmin.id}`;
+                setActiveAccountKey(accKey);
+              } else {
+                setSelfHostedConsoleOpen(true);
+              }
+            }}
+            onUpdateNickname={(nickname) => {
+              const clean = nickname.trim();
+              if (clean.length < 2) return '昵称至少需要 2 个字符';
+              if (!activeAccount?.userId) return '请先登录网络账号';
+              updateFamily(activeFrontendFamily.key, (fam) => ({
+                ...fam,
+                members: fam.members.map((m) =>
+                  m.id === activeAccount.userId ? { ...m, displayName: clean } : m
+                ),
+              }));
+              setSavedAccounts((prev) =>
+                prev.map((a) =>
+                  a.accountKey === activeAccount.accountKey ? { ...a, displayName: clean } : a
+                )
+              );
+              return null;
+            }}
             onConnectWithTsnetCode={handleConnectWithTsnetCode}
             availableBackendTargets={availableBackendTargets}
             latestAuthorizedEntry={latestAuthorizedEntry}
@@ -2703,7 +2967,7 @@ export default function DualUiPreview() {
                 return {
                   ok: true,
                   switchedTo: primaryUrl,
-                  message: `主域名 ${primaryUrl} 探测正常，已保持主线直连。（提示：可在管理设置端开启“模拟主域名故障”以体验自动兜底）`,
+                  message: `主域名 ${primaryUrl} 探测正常，已保持主线直连。`,
                 };
               }
               const backup = frontendFallbackDomains.find(
@@ -2912,280 +3176,220 @@ export default function DualUiPreview() {
           />
         )}
 
-        {activeInterface === 'backend' && !activeConsoleAdmin.unlocked && backendConsoleNode}
-
-        {activeInterface === 'backend' && activeConsoleAdmin.unlocked && (
-            <FrontendChatView
-              key={`admin-shell-${backendFamKey}`}
-              server={activeBackendFamily.server}
-              members={activeBackendFamily.members}
-              rooms={backendVisibleRooms}
-              messages={combinedBackendMessages}
-              currentUserId={backendAdminMember?.id ?? ''}
-              savedAccounts={backendAdminSavedAccounts}
-              activeAccountKey={backendAdminSavedAccounts[0]?.accountKey ?? ''}
-              activePassphrase={`auto-family-cipher-${backendFamKey}`}
-              presets={presets}
-              availableBackendTargets={availableBackendTargets}
-              latestAuthorizedEntry={latestAuthorizedEntry}
-              aiPendingRoomId={aiPendingRoomId}
-              aiError={aiError}
-              receivedFallbackDomains={backendFallbackDomains}
-              activeDomainUrl={backendActiveDomain}
-              simulatedPrimaryDown={backendPrimaryDown}
-              standbyFailoverActive={backendStandbyFailoverActive}
-              p2pOnlyActive={backendP2pOnlyActive}
-              standbyBufferedCount={backendStandbyBufferedMsgs.length}
-              p2pOutboxCount={backendP2pOutboxMsgs.length}
-              defaultMemberTab={backendAdminMember ? 'chat' : 'admin-console'}
-              allowQuickAdmin={true}
-              showDomainsTab={true}
-              memberOnlyMode={false}
-              adminConsoleLabel="管理设置"
-              adminConsoleContent={backendConsoleNode}
-              onSimulateIncomingP2pMessage={(roomId) => {
-                const peer =
-                  activeBackendFamily.members.find((m) => m.id !== backendAdminMember?.id) ??
-                  {
-                    id: 'peer-tsnet-member',
-                    displayName: 'Mia (tsnet节点)',
-                    roleLabel: '成员',
-                  };
-                const ts = Date.now();
-                const passphrase = `auto-family-cipher-${backendFamKey}`;
-                const text = `[tsnet 无中心 P2P 直连] 主备暂离线，已直接点对点送达（主端上线后自动补传归档）`;
-                const p2pMsg: ChatMessage = {
-                  id: `p2p-${ts}-${Math.random().toString(36).slice(2, 6)}`,
-                  roomId,
-                  senderId: peer.id,
-                  senderName: peer.displayName,
-                  senderRole: peer.roleLabel,
-                  plaintext: text,
-                  ciphertextPreview: `${pseudoBase64(`${passphrase}:${text}`, 28)}==`,
-                  ivPreview: pseudoBase64(`${roomId}:${ts}`, 12),
-                  createdAt: ts,
-                };
-                setP2pIncomingMessagesByFamily((prev) => ({
-                  ...prev,
-                  [backendFamKey]: [...(prev[backendFamKey] ?? []), p2pMsg],
-                }));
-              }}
-              onSaveMemberFallbackDomains={(domains) => {
-                persistVaultDomains(activeBackendFamily.server.boundFamilyId, domains);
-              }}
-              onSwitchActiveDomain={(domain) => {
-                setActiveDomainByFamily((prev) => ({
-                  ...prev,
-                  [backendFamKey]: domain,
-                }));
-              }}
-              onProbeFallbackFailover={() => {
-                const primaryUrl = (activeBackendFamily.server.tunnelPublicUrl ?? '').replace(/\/+$/, '');
-                if (!backendPrimaryDown && primaryUrl) {
-                  setActiveDomainByFamily((prev) => ({ ...prev, [backendFamKey]: primaryUrl }));
-                  return {
-                    ok: true,
-                    switchedTo: primaryUrl,
-                    message: `主域名 ${primaryUrl} 探测正常，已保持主线直连。`,
-                  };
-                }
-                const backup = backendFallbackDomains.find(
-                  (d) => d.toLowerCase() !== primaryUrl.toLowerCase()
-                );
-                if (!backup) {
-                  return {
-                    ok: false,
-                    message: '主域名失联且本机兜底库暂无备用域名，请添加或前往管理设置配置。',
-                  };
-                }
-                setActiveDomainByFamily((prev) => ({ ...prev, [backendFamKey]: backup }));
+        {activeInterface === 'safari' && (
+          <FrontendChatView
+            key={`safari-portal-${safariFam.key}`}
+            server={safariFam.server}
+            members={safariFam.members}
+            rooms={safariVisibleRooms}
+            messages={combinedSafariMessages}
+            currentUserId={activeSafariMember?.id ?? ''}
+            savedAccounts={safariSavedAccounts}
+            activeAccountKey={activeSafariAccount?.accountKey ?? ''}
+            activePassphrase={`auto-family-cipher-${safariFam.key}`}
+            presets={presets}
+            availableBackendTargets={availableBackendTargets}
+            latestAuthorizedEntry={latestAuthorizedEntry}
+            aiPendingRoomId={aiPendingRoomId}
+            aiError={aiError}
+            receivedFallbackDomains={safariFallbackDomains}
+            activeDomainUrl={safariActiveDomain}
+            simulatedPrimaryDown={Boolean(simulatedPrimaryDownByFamily[safariFam.key])}
+            standbyFailoverActive={
+              Boolean(simulatedPrimaryDownByFamily[safariFam.key]) &&
+              !Boolean(simulatedStandbyDownByFamily[safariFam.key])
+            }
+            p2pOnlyActive={
+              Boolean(simulatedPrimaryDownByFamily[safariFam.key]) &&
+              Boolean(simulatedStandbyDownByFamily[safariFam.key])
+            }
+            standbyBufferedCount={(standbyBufferMessagesByFamily[safariFam.key] ?? []).length}
+            p2pOutboxCount={(p2pOutboxMessagesByFamily[safariFam.key] ?? []).length}
+            unifiedAppMode={false}
+            allowQuickAdmin={true}
+            showDomainsTab={true}
+            memberOnlyMode={false}
+            onSaveMemberFallbackDomains={(domains) => {
+              persistVaultDomains(safariFam.server.boundFamilyId, domains);
+            }}
+            onSwitchActiveDomain={(domain) => {
+              setActiveDomainByFamily((prev) => ({
+                ...prev,
+                [safariFam.key]: domain,
+              }));
+            }}
+            onProbeFallbackFailover={() => {
+              const primaryUrl = (safariFam.server.tunnelPublicUrl ?? '').replace(/\/+$/, '');
+              const isDown = Boolean(simulatedPrimaryDownByFamily[safariFam.key]);
+              if (!isDown && primaryUrl) {
+                setActiveDomainByFamily((prev) => ({ ...prev, [safariFam.key]: primaryUrl }));
                 return {
                   ok: true,
-                  switchedTo: backup,
-                  message: `检测到主域名不可达，已自动探测并切换至可用备用域名：${backup}`,
+                  switchedTo: primaryUrl,
+                  message: `主域名 ${primaryUrl} 探测正常，已保持主线直连。`,
                 };
-              }}
-              videoParticipants={backendVideoParticipants}
-              inVideoRoom={isBackendInVideo}
-              invitedVideoMemberIds={invitedVideoMemberIdsByFamily[backendFamKey] ?? []}
-              videoRoomHostName={videoHostNameByFamily[backendFamKey] ?? ''}
-              myVideoMicMuted={myVideoMicMuted}
-              myVideoCamOff={myVideoCamOff}
-              onJoinVideoRoom={(invitedIds) => {
-                setInVideoRoomByFamily((prev) => ({
-                  ...prev,
-                  [backendFamKey]: true,
-                }));
-                if (invitedIds && invitedIds.length > 0) {
-                  const merged = Array.from(
-                    new Set([
-                      ...(backendAdminMember ? [backendAdminMember.id] : []),
-                      ...invitedIds,
-                    ])
-                  );
-                  setInvitedVideoMemberIdsByFamily((prev) => ({
-                    ...prev,
-                    [backendFamKey]: merged,
-                  }));
-                  if (backendAdminMember) {
-                    setVideoHostNameByFamily((prev) => ({
-                      ...prev,
-                      [backendFamKey]: backendAdminMember.displayName,
-                    }));
-                  }
-                }
-              }}
-              onInviteVideoMembers={(memberIds) => {
-                if (!memberIds.length) return;
+              }
+              const backup = safariFallbackDomains.find(
+                (d) => d.toLowerCase() !== primaryUrl.toLowerCase()
+              );
+              if (!backup) {
+                return {
+                  ok: false,
+                  message: '主域名失联且本机兜底库暂无备用域名，请添加或前往主控台配置。',
+                };
+              }
+              setActiveDomainByFamily((prev) => ({ ...prev, [safariFam.key]: backup }));
+              return {
+                ok: true,
+                switchedTo: backup,
+                message: `检测到主域名不可达，已自动探测并切换至可用备用域名：${backup}`,
+              };
+            }}
+            videoParticipants={safariVideoParticipants}
+            inVideoRoom={Boolean(inVideoRoomByFamily[safariFam.key])}
+            invitedVideoMemberIds={invitedVideoMemberIdsByFamily[safariFam.key] ?? []}
+            videoRoomHostName={videoHostNameByFamily[safariFam.key] ?? ''}
+            myVideoMicMuted={myVideoMicMuted}
+            myVideoCamOff={myVideoCamOff}
+            onJoinVideoRoom={(invitedIds) => {
+              setInVideoRoomByFamily((prev) => ({ ...prev, [safariFam.key]: true }));
+              if (invitedIds && invitedIds.length > 0 && activeSafariMember) {
                 setInvitedVideoMemberIdsByFamily((prev) => ({
                   ...prev,
-                  [backendFamKey]: Array.from(
-                    new Set([
-                      ...(prev[backendFamKey] ?? []),
-                      ...(backendAdminMember ? [backendAdminMember.id] : []),
-                      ...memberIds,
-                    ])
-                  ),
+                  [safariFam.key]: Array.from(new Set([activeSafariMember.id, ...invitedIds])),
                 }));
-              }}
-              onLeaveVideoRoom={() => {
-                setInVideoRoomByFamily((prev) => ({
+                setVideoHostNameByFamily((prev) => ({
                   ...prev,
-                  [backendFamKey]: false,
+                  [safariFam.key]: activeSafariMember.displayName,
                 }));
-                if ((remoteVideoPeersByFamily[backendFamKey] ?? []).length === 0) {
-                  setInvitedVideoMemberIdsByFamily((prev) => ({ ...prev, [backendFamKey]: [] }));
-                  setVideoHostNameByFamily((prev) => ({ ...prev, [backendFamKey]: '' }));
-                }
-              }}
-              onToggleVideoMic={() => setMyVideoMicMuted((v) => !v)}
-              onToggleVideoCam={() => setMyVideoCamOff((v) => !v)}
-              onToggleSimulatedRemoteParticipant={() => {
-                setRemoteVideoPeersByFamily((prev) => {
-                  const cur = prev[backendFamKey] ?? [];
-                  const extraId = 'sim-nina';
-                  const hasExtra = cur.some((p) => p.id === extraId);
-                  const next = hasExtra
-                    ? cur.filter((p) => p.id !== extraId)
-                    : [
-                        ...cur,
-                        { id: extraId, displayName: 'Nina', roleLabel: '家人', micMuted: false, camOff: false },
-                      ];
-                  return { ...prev, [backendFamKey]: next };
-                });
-              }}
-              onDismissAiError={() => setAiError(null)}
-              onSwitchSavedAccount={() =>
-                setAdminChatLoggedOutByFamily((prev) => ({ ...prev, [backendFamKey]: false }))
               }
-              onReloginSavedAccount={(_accountKey, password) => {
-                if (!backendAdminMember || backendAdminMember.pin !== password) {
-                  return '登录密码错误（演示默认 1234）';
-                }
-                setAdminChatLoggedOutByFamily((prev) => ({ ...prev, [backendFamKey]: false }));
-                return null;
-              }}
-              onLogoutCurrentAccount={() => {
-                if (backendChatPolicy.memoryOnlyChat && backendMemberStorageKey) {
-                  clearMemberLocalAll(backendMemberStorageKey, backendFamKey);
-                }
-                setAdminChatLoggedOutByFamily((prev) => ({ ...prev, [backendFamKey]: true }));
-              }}
-              memoryOnlyChat={backendChatPolicy.memoryOnlyChat}
-              localAutoCleanMinutes={backendChatPolicy.localAutoCleanMinutes}
-              onToggleMemoryOnlyChat={(enabled) => {
-                if (!backendMemberStorageKey) return;
-                updateMemberChatPolicy(backendMemberStorageKey, (cur) => ({
-                  ...cur,
-                  memoryOnlyChat: enabled,
+            }}
+            onInviteVideoMembers={(memberIds) => {
+              if (!memberIds.length) return;
+              setInvitedVideoMemberIdsByFamily((prev) => ({
+                ...prev,
+                [safariFam.key]: Array.from(
+                  new Set([
+                    ...(prev[safariFam.key] ?? []),
+                    ...(activeSafariMember ? [activeSafariMember.id] : []),
+                    ...memberIds,
+                  ])
+                ),
+              }));
+            }}
+            onLeaveVideoRoom={() => {
+              setInVideoRoomByFamily((prev) => ({ ...prev, [safariFam.key]: false }));
+            }}
+            onToggleVideoMic={() => setMyVideoMicMuted((v) => !v)}
+            onToggleVideoCam={() => setMyVideoCamOff((v) => !v)}
+            onDismissAiError={() => setAiError(null)}
+            onSwitchSavedAccount={(accountKey) => {
+              setSafariAccountKey(accountKey);
+              const target = safariSavedAccounts.find((a) => a.accountKey === accountKey);
+              if (target) {
+                setAdminChatLoggedOutByFamily((prev) => ({
+                  ...prev,
+                  [`safari-${safariFam.key}-${target.userId}`]: false,
                 }));
-              }}
-              onChangeLocalAutoCleanMinutes={(minutes) => {
-                if (!backendMemberStorageKey) return;
-                const clean = Math.max(0, minutes);
-                updateMemberChatPolicy(backendMemberStorageKey, (cur) => ({
-                  ...cur,
-                  localAutoCleanMinutes: clean,
-                }));
-                if (clean > 0) {
-                  applyLocalRetentionNow(backendMemberStorageKey, clean);
-                }
-              }}
-              onClearAllLocalHistory={() => {
-                clearMemberLocalAll(backendMemberStorageKey, backendFamKey);
-              }}
-              onProbeTargetOrDomain={handleProbeTargetOrDomain}
-              onConnectWithPassword={handleConnectWithPassword}
-              onConnectWithPasscode={handleConnectWithPasscode}
-              onUpdateRoomConfig={(roomId, visibleToAll, visibleMemberIds, aiEnabled) => {
-                updateFamily(backendFamKey, (fam) => ({
-                  ...fam,
-                  rooms: fam.rooms.map((r) =>
-                    r.id === roomId
-                      ? {
-                          ...r,
-                          visibleToAll: r.isPrivate ? false : visibleToAll,
-                          visibleMemberIds: r.isPrivate || !visibleToAll ? visibleMemberIds : [],
-                          aiEnabled,
-                        }
-                      : r
-                  ),
-                }));
-              }}
-              onCreatePrivateRoom={(name, description, memberIds) =>
-                handleCreatePrivateRoom(backendFamKey, name, description, memberIds)
               }
-              onDeletePrivateRoom={(roomId) =>
-                handleDeletePrivateRoom(backendFamKey, roomId)
+            }}
+            onReloginSavedAccount={(accountKey, password) => {
+              const target = safariSavedAccounts.find((a) => a.accountKey === accountKey);
+              const member = target ? safariFam.members.find((m) => m.id === target.userId) : null;
+              if (!member || member.pin !== password) return '登录密码错误（演示默认 1234）';
+              setAdminChatLoggedOutByFamily((prev) => ({
+                ...prev,
+                [`safari-${safariFam.key}-${member.id}`]: false,
+              }));
+              setSafariAccountKey(accountKey);
+              return null;
+            }}
+            onLogoutCurrentAccount={() => {
+              if (!activeSafariMember) return;
+              if (safariChatPolicy.memoryOnlyChat && safariMemberStorageKey) {
+                clearMemberLocalAll(safariMemberStorageKey, safariFam.key);
               }
-              onOpenDirectRoom={(peerId) => {
-                if (!backendAdminMember) {
-                  return { ok: false, error: '请先在管理设置中保存管理员账号' };
-                }
-                return handleOpenDirectRoom(backendFamKey, backendAdminMember.id, peerId);
-              }}
-              onWipeRoomMessages={(roomId) => {
-                if (!backendAdminMember) return;
-                handleWipeRoomMessages(backendFamKey, roomId, backendAdminMember.id);
-              }}
-              onSendMessage={(roomId, text, passphrase) => {
-                if (!backendAdminMember) return;
-                sendFamilyMessage(
-                  backendFamKey,
-                  backendAdminMember.id,
-                  roomId,
-                  text,
-                  passphrase
-                );
-              }}
-              onAuthorizePhone={(phone, note) =>
-                handleAuthorizePhone(backendFamKey, phone, note)
-              }
-              onRevokeAuthorizedPhone={(phone) => handleRevokePhone(backendFamKey, phone)}
-              onAdminResetMemberPin={(memberId, newPin) =>
-                updateFamily(backendFamKey, (fam) => ({
-                  ...fam,
-                  members: fam.members.map((m) => (m.id === memberId ? { ...m, pin: newPin } : m)),
-                }))
-              }
-              onAdminRemoveMember={(memberId) => handleRemoveMember(backendFamKey, memberId)}
-              onToggleRegistrationLock={(locked) =>
-                updateFamily(backendFamKey, (fam) => ({
-                  ...fam,
-                  server: { ...fam.server, registrationLocked: locked },
-                }))
-              }
-              onChangeMemberPin={(currentPin, newPin) => {
-                if (!backendAdminMember) return '请先在管理设置中保存管理员账号';
-                return handleChangeMemberPin(
-                  backendFamKey,
-                  backendAdminMember.id,
-                  currentPin,
-                  newPin
-                );
-              }}
-              onCopyToClipboard={setCopiedText}
-            />
+              setAdminChatLoggedOutByFamily((prev) => ({
+                ...prev,
+                [`safari-${safariFam.key}-${activeSafariMember.id}`]: true,
+              }));
+            }}
+            memoryOnlyChat={safariChatPolicy.memoryOnlyChat}
+            localAutoCleanMinutes={safariChatPolicy.localAutoCleanMinutes}
+            onToggleMemoryOnlyChat={(enabled) => {
+              if (!safariMemberStorageKey) return;
+              updateMemberChatPolicy(safariMemberStorageKey, (cur) => ({
+                ...cur,
+                memoryOnlyChat: enabled,
+              }));
+            }}
+            onChangeLocalAutoCleanMinutes={(minutes) => {
+              if (!safariMemberStorageKey) return;
+              const clean = Math.max(0, minutes);
+              updateMemberChatPolicy(safariMemberStorageKey, (cur) => ({
+                ...cur,
+                localAutoCleanMinutes: clean,
+              }));
+              if (clean > 0) applyLocalRetentionNow(safariMemberStorageKey, clean);
+            }}
+            onClearAllLocalHistory={() => {
+              clearMemberLocalAll(safariMemberStorageKey, safariFam.key);
+            }}
+            onProbeTargetOrDomain={handleProbeTargetOrDomain}
+            onConnectWithPassword={handleConnectWithPassword}
+            onConnectWithPasscode={handleConnectWithPasscode}
+            onUpdateRoomConfig={(roomId, visibleToAll, visibleMemberIds, aiEnabled) => {
+              updateFamily(safariFam.key, (fam) => ({
+                ...fam,
+                rooms: fam.rooms.map((r) =>
+                  r.id === roomId
+                    ? {
+                        ...r,
+                        visibleToAll: r.isPrivate ? false : visibleToAll,
+                        visibleMemberIds: r.isPrivate || !visibleToAll ? visibleMemberIds : [],
+                        aiEnabled,
+                      }
+                    : r
+                ),
+              }));
+            }}
+            onCreatePrivateRoom={(name, description, memberIds) =>
+              handleCreatePrivateRoom(safariFam.key, name, description, memberIds)
+            }
+            onDeletePrivateRoom={(roomId) => handleDeletePrivateRoom(safariFam.key, roomId)}
+            onOpenDirectRoom={(peerId) => {
+              if (!activeSafariMember) return { ok: false, error: '请先登录账号' };
+              return handleOpenDirectRoom(safariFam.key, activeSafariMember.id, peerId);
+            }}
+            onWipeRoomMessages={(roomId) => {
+              if (!activeSafariMember) return;
+              handleWipeRoomMessages(safariFam.key, roomId, activeSafariMember.id);
+            }}
+            onSendMessage={(roomId, text, passphrase) => {
+              if (!activeSafariMember) return;
+              sendFamilyMessage(safariFam.key, activeSafariMember.id, roomId, text, passphrase);
+            }}
+            onAuthorizePhone={(phone, note) => handleAuthorizePhone(safariFam.key, phone, note)}
+            onRevokeAuthorizedPhone={(phone) => handleRevokePhone(safariFam.key, phone)}
+            onAdminResetMemberPin={(memberId, newPin) =>
+              updateFamily(safariFam.key, (fam) => ({
+                ...fam,
+                members: fam.members.map((m) => (m.id === memberId ? { ...m, pin: newPin } : m)),
+              }))
+            }
+            onAdminRemoveMember={(memberId) => handleRemoveMember(safariFam.key, memberId)}
+            onToggleRegistrationLock={(locked) =>
+              updateFamily(safariFam.key, (fam) => ({
+                ...fam,
+                server: { ...fam.server, registrationLocked: locked },
+              }))
+            }
+            onChangeMemberPin={(currentPin, newPin) => {
+              if (!activeSafariMember) return '请先登录账号';
+              return handleChangeMemberPin(safariFam.key, activeSafariMember.id, currentPin, newPin);
+            }}
+            onCopyToClipboard={setCopiedText}
+          />
         )}
 
         {activeInterface === 'source' && <ProjectSourceExplorer />}
