@@ -3282,6 +3282,21 @@ export default function DualUiPreview() {
             }}
             onToggleVideoMic={() => setMyVideoMicMuted((v) => !v)}
             onToggleVideoCam={() => setMyVideoCamOff((v) => !v)}
+            onToggleSimulatedRemoteParticipant={() => {
+              const famKey = safariFam.key;
+              setRemoteVideoPeersByFamily((prev) => {
+                const cur = prev[famKey] ?? [];
+                const extraId = 'sim-nina';
+                const hasExtra = cur.some((p) => p.id === extraId);
+                const next = hasExtra
+                  ? cur.filter((p) => p.id !== extraId)
+                  : [
+                      ...cur,
+                      { id: extraId, displayName: 'Nina', roleLabel: '家人', micMuted: false, camOff: false },
+                    ];
+                return { ...prev, [famKey]: next };
+              });
+            }}
             onDismissAiError={() => setAiError(null)}
             onSwitchSavedAccount={(accountKey) => {
               setSafariAccountKey(accountKey);

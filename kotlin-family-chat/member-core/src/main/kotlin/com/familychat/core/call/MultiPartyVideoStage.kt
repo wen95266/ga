@@ -208,7 +208,7 @@ fun MultiPartyVideoRoomStage(
             factory = { ctx ->
                 WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.parseColor("#0B111E"))
-                    setLayerType(View.LAYER_TYPE_NONE, null)
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     settings.javaScriptEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.domStorageEnabled = true

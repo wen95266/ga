@@ -5,6 +5,7 @@ import com.familychat.shared.ErrorResponse
 import com.familychat.shared.HearthProtocol
 import com.familychat.shared.MediaUploadResponse
 import com.familychat.shared.OpenDmRoomRequest
+import com.familychat.shared.SendMessageRequest
 import com.familychat.shared.WipeMessagesRequest
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -131,6 +132,28 @@ internal fun Route.registerHearthRoomMediaRoutes(engine: KtorChatEngine) {
             val tombstones = db.wipeTombstoneDao().getByRoom(roomId)
             val popped = engine.popPendingDistributedMessages(member.id, roomId, tombstones)
             call.respond(popped.sortedBy { it.createdAt })
+        }
+    }
+
+    post("/api/v1/rooms/{roomId}/messages") {
+        val member = engine.authenticate(call) ?: return@post
+        val roomId = call.parameters["roomId"] ?: ""
+        val req = call.receive<SendMessageRequest>()
+        engine.postMessageFromMember(
+            sender = member,
+            roomId = roomId,
+            ciphertext = req.ciphertext,
+            iv = req.iv,
+            clientMessageId = req.clientMessageId
+        ).onSuccess { dto ->
+            call.respond(dto)
+        }.onFailure { err ->
+            val status = when (err) {
+                is SecurityException -> HttpStatusCode.Forbidden
+                is NoSuchElementException -> HttpStatusCode.NotFound
+                else -> HttpStatusCode.BadRequest
+            }
+            call.respond(status, ErrorResponse(err.message ?: "消息发送失败"))
         }
     }
 

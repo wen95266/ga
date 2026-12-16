@@ -145,7 +145,7 @@ object WebPortalAssets {
         <div id="video-participants" style="margin-top:10px;font-size:12px;color:var(--muted);"></div>
       </div>
     </div>
-    <video id="web-relay-cap" autoplay playsinline webkit-playsinline muted style="position:fixed;width:1px;height:1px;opacity:0.01;pointer-events:none;left:-20px;top:-20px;"></video>
+    <video id="web-relay-cap" autoplay playsinline webkit-playsinline muted style="position:fixed;left:0;top:0;width:64px;height:48px;opacity:0.002;z-index:0;pointer-events:none;"></video>
 
     <!-- Fallback Domains, Privacy & Account Pane -->
     <div id="pane-domains" class="hidden">
@@ -467,7 +467,7 @@ async function compressImageToU8Web(file) {
 async function compressVideoIfNeededWeb(file) {
   const origMime = inferWebMimeType(file.name, file.type);
   const rawU8 = new Uint8Array(await file.arrayBuffer());
-  if (file.size <= 12 * 1024 * 1024 && (origMime === 'video/mp4' || origMime === 'video/quicktime' || origMime === 'video/webm')) {
+  if (file.size <= 14 * 1024 * 1024 && (origMime === 'video/mp4' || origMime === 'video/quicktime' || origMime === 'video/webm')) {
     return { u8: rawU8, mimeType: origMime, fileName: file.name || 'video.mp4' };
   }
   if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) {
@@ -483,13 +483,17 @@ async function compressVideoIfNeededWeb(file) {
   const v = document.createElement('video');
   v.muted = true;
   v.playsInline = true;
+  v.setAttribute('webkit-playsinline', '');
   v.preload = 'auto';
+  v.style.cssText = 'position:fixed;left:0;top:0;width:16px;height:16px;opacity:0.001;pointer-events:none;z-index:-1;';
   v.src = url;
   try {
+    document.body.appendChild(v);
     await new Promise((resolve, reject) => {
-      v.onloadedmetadata = resolve;
-      v.onerror = () => reject(new Error('load error'));
-      setTimeout(() => reject(new Error('timeout')), 8000);
+      let settled = false;
+      const timer = setTimeout(() => { if (!settled) { settled = true; reject(new Error('timeout')); } }, 10000);
+      v.onloadedmetadata = () => { if (!settled) { settled = true; clearTimeout(timer); resolve(); } };
+      v.onerror = () => { if (!settled) { settled = true; clearTimeout(timer); reject(new Error('load error')); } };
     });
     const dur = (v.duration && isFinite(v.duration) && v.duration > 0) ? v.duration : 15;
     if (dur > 90) {
@@ -522,47 +526,108 @@ async function compressVideoIfNeededWeb(file) {
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
-    await new Promise(res => {
-      v.onended = res;
-      const pctTimer = setInterval(() => {
+    const completed = await new Promise(res => {
+      let done = false;
+      let lastCur = -1;
+      let lastMoveAt = Date.now();
+      const maxWaitMs = Math.min(180000, Math.max(25000, Math.round(dur * 2500)));
+      const startedAt = Date.now();
+      let pctTimer = null;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        if (pctTimer) clearInterval(pctTimer);
+        res(ok);
+      };
+      v.onended = () => finish(true);
+      v.onerror = () => finish(false);
+      pctTimer = setInterval(() => {
+        const now = Date.now();
+        if (v.currentTime !== lastCur) {
+          lastCur = v.currentTime;
+          lastMoveAt = now;
+        }
         if (dur > 0) {
           const pct = Math.min(99, Math.round((v.currentTime / dur) * 100));
           setWebMediaStatus('正在压缩视频 ' + pct + '%...');
         }
+        if (now - lastMoveAt > 12000 || now - startedAt > maxWaitMs) {
+          finish(false);
+        }
       }, 350);
-      v.addEventListener('ended', () => clearInterval(pctTimer), { once: true });
     });
     cancelAnimationFrame(raf);
-    rec.stop();
-    await stopped;
-    const outMime = preferredMime.indexOf('mp4') >= 0 ? 'video/mp4' : 'video/webm';
-    const outBlob = new Blob(chunks, { type: outMime });
-    if (outBlob.size > 0 && outBlob.size < file.size) {
-      const ext = outMime === 'video/mp4' ? '.mp4' : '.webm';
-      const baseName = (file.name || 'video').replace(/\.[^.]+$/, '');
-      return { u8: new Uint8Array(await outBlob.arrayBuffer()), mimeType: outMime, fileName: baseName + ext };
+    try { if (rec.state !== 'inactive') rec.stop(); } catch (e) {}
+    await Promise.race([stopped, new Promise(res => setTimeout(res, 2000))]);
+    if (completed) {
+      const outMime = preferredMime.indexOf('mp4') >= 0 ? 'video/mp4' : 'video/webm';
+      const outBlob = new Blob(chunks, { type: outMime });
+      if (outBlob.size > 0 && outBlob.size < file.size) {
+        const ext = outMime === 'video/mp4' ? '.mp4' : '.webm';
+        const baseName = (file.name || 'video').replace(/\.[^.]+$/, '');
+        return { u8: new Uint8Array(await outBlob.arrayBuffer()), mimeType: outMime, fileName: baseName + ext };
+      }
     }
   } catch (e) {
   } finally {
     try { v.pause(); } catch (e) {}
+    try { if (v.parentNode) v.parentNode.removeChild(v); } catch (e) {}
     URL.revokeObjectURL(url);
   }
   return { u8: rawU8, mimeType: origMime, fileName: file.name || 'video.mp4' };
+}
+
+async function sendEncryptedChatPayload(roomId, enc, clientMessageId) {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    try {
+      state.ws.send(JSON.stringify({
+        type: 'send_message',
+        roomId,
+        ciphertext: enc.ciphertext,
+        iv: enc.iv,
+        clientMessageId
+      }));
+      return;
+    } catch (e) {}
+  }
+  const r = await api('/api/v1/rooms/' + encodeURIComponent(roomId) + '/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ciphertext: enc.ciphertext,
+      iv: enc.iv,
+      clientMessageId
+    })
+  });
+  if (!r.ok) {
+    let errMsg = '消息发送失败 (' + r.status + ')';
+    try {
+      const j = await r.json();
+      if (j && j.error) errMsg = j.error;
+    } catch (e) {}
+    throw new Error(errMsg);
+  }
+  const msg = await r.json();
+  const targetRoom = state.rooms.find(x => x.id === msg.roomId);
+  if ((!targetRoom || !targetRoom.isPrivate) && !isMsgWiped(msg)) {
+    const list = readLocalDistMessages(msg.roomId);
+    if (!list.some(x => x.id === msg.id)) {
+      list.push(msg);
+      saveLocalDistMessages(msg.roomId, list);
+    }
+  }
+  await appendMessageBubble(msg);
 }
 
 async function handleWebMediaSelect(inp) {
   const file = inp && inp.files && inp.files[0];
   if (inp) inp.value = '';
   if (!file) return;
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-    setWebMediaStatus('连接已断开，请重连后再发送媒体');
-    setTimeout(() => setWebMediaStatus(''), 2500);
-    return;
-  }
   try {
     const inferredMime = inferWebMimeType(file.name, file.type);
     const activeRoom = getActiveRoom();
     const roomId = activeRoom ? activeRoom.id : state.activeRoomId;
+    const clientMsgId = 'web-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
     if (isImageMediaWeb(inferredMime, file.name)) {
       setWebMediaStatus('正在压缩并加密图片...');
       const img = await compressImageToU8Web(file);
@@ -573,17 +638,16 @@ async function handleWebMediaSelect(inp) {
         headers: { 'Content-Type': 'application/octet-stream' },
         body: encU8
       });
-      if (!upRes.ok) throw new Error('上传加密图片失败');
+      if (!upRes.ok) {
+        let errTxt = '上传加密图片失败 (' + upRes.status + ')';
+        try { const j = await upRes.json(); if (j && j.error) errTxt = j.error; } catch (e) {}
+        throw new Error(errTxt);
+      }
       const uploaded = await upRes.json();
       const ref = '__HEARTH_MEDIA_IMAGE__:' + uploaded.mediaId + ';image/jpeg|';
       const enc = await encryptMsg(ref);
-      state.ws.send(JSON.stringify({
-        type: 'send_message',
-        roomId,
-        ciphertext: enc.ciphertext,
-        iv: enc.iv,
-        clientMessageId: 'web-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
-      }));
+      setWebMediaStatus('正在发送加密消息...');
+      await sendEncryptedChatPayload(roomId, enc, clientMsgId);
       setWebMediaStatus('');
       return;
     }
@@ -612,23 +676,22 @@ async function handleWebMediaSelect(inp) {
       headers: { 'Content-Type': 'application/octet-stream' },
       body: encU8
     });
-    if (!upRes.ok) throw new Error('上传加密媒体失败');
+    if (!upRes.ok) {
+      let errTxt = '上传加密媒体失败 (' + upRes.status + ')';
+      try { const j = await upRes.json(); if (j && j.error) errTxt = j.error; } catch (e) {}
+      throw new Error(errTxt);
+    }
     const uploaded = await upRes.json();
     const safeMime = finalMime.replace(/[;|]/g, '_');
     const safeName = finalName.replace(/[;|]/g, '_');
     const ref = '__HEARTH_MEDIA_FILE__:' + uploaded.mediaId + ';' + safeMime + ';' + plainU8.length + ';' + safeName + '|';
     const enc = await encryptMsg(ref);
-    state.ws.send(JSON.stringify({
-      type: 'send_message',
-      roomId,
-      ciphertext: enc.ciphertext,
-      iv: enc.iv,
-      clientMessageId: 'web-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
-    }));
+    setWebMediaStatus('正在同步发送至频道...');
+    await sendEncryptedChatPayload(roomId, enc, clientMsgId);
     setWebMediaStatus('');
   } catch (err) {
     setWebMediaStatus('发送失败：' + (err && err.message ? err.message : '请重试'));
-    setTimeout(() => setWebMediaStatus(''), 3500);
+    setTimeout(() => setWebMediaStatus(''), 4000);
   }
 }
 
@@ -1113,7 +1176,12 @@ async function appendMessageBubble(m) {
   if (isMsgWiped(m)) return;
   const plain = await decryptMsg(m.ciphertext, m.iv);
   const box = document.getElementById('msg-list');
+  if (box && m.id) {
+    const dup = Array.from(box.children).some(ch => ch.dataset && ch.dataset.msgId === m.id);
+    if (dup) return;
+  }
   const div = document.createElement('div');
+  if (m.id) div.dataset.msgId = m.id;
   div.className = 'bubble' + (state.user && m.senderId === state.user.id ? ' mine' : '');
   const meta = document.createElement('div');
   meta.className = 'meta';
@@ -1134,17 +1202,25 @@ async function appendMessageBubble(m) {
     statusSpan.style.cssText = 'font-size:12px;color:var(--muted);';
     statusSpan.textContent = '图片解密加载中...';
     body.appendChild(statusSpan);
-    fetchDecryptedMediaBlobUrl(m.roomId, mediaId, mimeType).then(url => {
-      statusSpan.remove();
-      const img = document.createElement('img');
-      img.src = url;
-      img.alt = '加密图片';
-      img.draggable = allowDownload;
-      img.style.cssText = 'max-width:240px;max-height:220px;border-radius:8px;display:block;object-fit:cover;';
-      body.insertBefore(img, body.firstChild);
-    }).catch(() => {
-      statusSpan.textContent = '[图片加载失败或已清理]';
-    });
+    const loadImg = () => {
+      statusSpan.textContent = '图片解密加载中...';
+      statusSpan.onclick = null;
+      statusSpan.style.cursor = 'default';
+      fetchDecryptedMediaBlobUrl(m.roomId, mediaId, mimeType).then(url => {
+        statusSpan.remove();
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = '加密图片';
+        img.draggable = allowDownload;
+        img.style.cssText = 'max-width:240px;max-height:220px;border-radius:8px;display:block;object-fit:cover;';
+        body.insertBefore(img, body.firstChild);
+      }).catch(() => {
+        statusSpan.textContent = '[图片加载失败，点此重试]';
+        statusSpan.style.cursor = 'pointer';
+        statusSpan.onclick = loadImg;
+      });
+    };
+    loadImg();
     if (caption) {
       const capEl = document.createElement('div');
       capEl.style.marginTop = '4px';
@@ -1201,7 +1277,6 @@ async function appendMessageBubble(m) {
       vWrap.style.cssText = 'position:relative;margin-bottom:6px;background:#0f172a;border-radius:8px;overflow:hidden;';
       const st = document.createElement('div');
       st.style.cssText = 'padding:12px;font-size:12px;color:#cbd5e1;text-align:center;';
-      st.textContent = '正在解密加载视频...';
       const vEl = document.createElement('video');
       vEl.controls = true;
       vEl.playsInline = true;
@@ -1212,14 +1287,28 @@ async function appendMessageBubble(m) {
       vWrap.appendChild(st);
       vWrap.appendChild(vEl);
       body.appendChild(vWrap);
-      fetchDecryptedMediaBlobUrl(m.roomId, mediaId, mimeType).then(url => {
-        st.style.display = 'none';
-        vEl.src = url;
-        vEl.style.display = 'block';
-        vEl.load();
-      }).catch(() => {
-        st.textContent = '视频解密加载失败或已清理';
-      });
+      const loadVid = () => {
+        st.textContent = '正在解密加载视频...';
+        st.onclick = null;
+        st.style.cursor = 'default';
+        fetchDecryptedMediaBlobUrl(m.roomId, mediaId, mimeType).then(url => {
+          st.style.display = 'none';
+          vEl.src = url;
+          vEl.style.display = 'block';
+          vEl.load();
+        }).catch(() => {
+          st.textContent = '视频解密加载失败，点此重试';
+          st.style.cursor = 'pointer';
+          st.onclick = loadVid;
+        });
+      };
+      if (sizeBytes > 16 * 1024 * 1024) {
+        st.textContent = '点击解密加载视频 (' + mbLabel + ')';
+        st.style.cursor = 'pointer';
+        st.onclick = loadVid;
+      } else {
+        loadVid();
+      }
     } else if (isAud) {
       const aEl = document.createElement('audio');
       aEl.controls = true;
@@ -1369,20 +1458,15 @@ async function sendMsg() {
   const inp = document.getElementById('msg-input');
   const txt = inp.value.trim();
   if (!txt) return;
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+  try {
+    const enc = await encryptMsg(txt);
+    const clientMsgId = 'web-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+    await sendEncryptedChatPayload(state.activeRoomId, enc, clientMsgId);
+    inp.value = '';
+  } catch (err) {
     const gt = document.getElementById('room-guard-text');
-    if (gt) gt.textContent = '连接已断开，正在重连中，请稍后再发送';
-    return;
+    if (gt) gt.textContent = err && err.message ? err.message : '发送失败，请重试';
   }
-  const enc = await encryptMsg(txt);
-  state.ws.send(JSON.stringify({
-    type: 'send_message',
-    roomId: state.activeRoomId,
-    ciphertext: enc.ciphertext,
-    iv: enc.iv,
-    clientMessageId: 'web-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
-  }));
-  inp.value = '';
 }
 
 function switchTab(t) {
@@ -1536,7 +1620,10 @@ function createPeerEntry(peerId, serverJoinedAt) {
     joinedAt: now,
     createdAt: now,
     serverJoinedAt: serverJoinedAt || 0,
-    recoverySent: false
+    recoverySent: false,
+    decodedFrames: 0,
+    lastFrameCheckAt: 0,
+    lastFrameProgressAt: 0
   };
   let hasAudio = false;
   let hasVideo = false;
@@ -1723,9 +1810,39 @@ async function handleMeshIce(f) {
   } catch(e){}
 }
 
+function getWebVideoDecodedFrames(v) {
+  if (!v) return 0;
+  try {
+    if (typeof v.getVideoPlaybackQuality === 'function') {
+      const q = v.getVideoPlaybackQuality();
+      if (q && typeof q.totalVideoFrames === 'number') return q.totalVideoFrames;
+    }
+    if (typeof v.webkitDecodedFrameCount === 'number') return v.webkitDecodedFrameCount;
+  } catch (e) {}
+  return 0;
+}
+
+function isWebTileNativeActive(v, entry) {
+  if (!v || !entry) return false;
+  if (!entry.stream || !entry.stream.getVideoTracks().some(t => t.readyState === 'live')) return false;
+  const st = entry.pc ? entry.pc.iceConnectionState : '';
+  if (st !== 'connected' && st !== 'completed') return false;
+  if (v.videoWidth <= 0 || v.readyState < 2 || v.paused) return false;
+  const now = Date.now();
+  const frames = getWebVideoDecodedFrames(v);
+  if (frames > (entry.decodedFrames || 0)) {
+    entry.decodedFrames = frames;
+    entry.lastFrameProgressAt = now;
+  } else if (!entry.lastFrameCheckAt) {
+    entry.lastFrameCheckAt = now;
+    entry.lastFrameProgressAt = now;
+  }
+  return (now - (entry.lastFrameProgressAt || now)) < 2500;
+}
+
 function startWebRelayPump() {
   stopWebRelayPump();
-  state.relayTimer = setInterval(() => {
+  state.relayTimer = setInterval(async () => {
     if (!state.joinedVideo || !state.user || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
     if (!state.localStream || state.camOff || state.localStream.getVideoTracks().length === 0) return;
     if (state.ws.bufferedAmount > 163840) return;
@@ -1737,8 +1854,8 @@ function startWebRelayPump() {
       const grid = document.getElementById('video-grid');
       const tile = grid ? Array.from(grid.children).find(el => el.dataset && el.dataset.tileId === p.memberId) : null;
       const v = tile ? tile.querySelector('video') : null;
-      const nativeReady = Boolean(v && v.videoWidth > 0 && entry && (entry.pc.iceConnectionState === 'connected' || entry.pc.iceConnectionState === 'completed'));
-      const stalled = !entry || entry.pc.iceConnectionState === 'failed' || entry.pc.iceConnectionState === 'disconnected' || (now - (entry.joinedAt || 0) > 2400);
+      const nativeReady = isWebTileNativeActive(v, entry);
+      const stalled = !entry || entry.pc.iceConnectionState === 'failed' || entry.pc.iceConnectionState === 'disconnected' || (now - (entry.joinedAt || 0) > 1000);
       if (!nativeReady && stalled) needPeers.push(p.memberId);
     });
     if (!needPeers.length) return;
@@ -1757,7 +1874,6 @@ function startWebRelayPump() {
         if (capEl.videoWidth > 0) sourceV = capEl;
       }
     }
-    if (!sourceV) return;
     if (!state.relayCanvas) {
       state.relayCanvas = document.createElement('canvas');
       state.relayCanvas.width = 320;
@@ -1765,7 +1881,22 @@ function startWebRelayPump() {
     }
     const ctx = state.relayCanvas.getContext('2d');
     if (!ctx) return;
-    ctx.drawImage(sourceV, 0, 0, 320, 240);
+    let captured = false;
+    if (sourceV) {
+      ctx.drawImage(sourceV, 0, 0, 320, 240);
+      captured = true;
+    } else if (typeof ImageCapture !== 'undefined') {
+      const vt = state.localStream.getVideoTracks().find(t => t.readyState === 'live');
+      if (vt) {
+        try {
+          const bmp = await new ImageCapture(vt).grabFrame();
+          ctx.drawImage(bmp, 0, 0, 320, 240);
+          if (typeof bmp.close === 'function') bmp.close();
+          captured = true;
+        } catch (e) {}
+      }
+    }
+    if (!captured) return;
     const dataUrl = state.relayCanvas.toDataURL('image/jpeg', 0.48);
     needPeers.forEach(pid => {
       if (state.ws && state.ws.readyState === WebSocket.OPEN) {
@@ -1782,6 +1913,7 @@ function startWebRelayPump() {
       });
     }
     syncMeshPeers();
+    renderVideoGrid();
   }, 1000);
 }
 
@@ -1811,12 +1943,13 @@ function handleWebRelayMediaFrame(f) {
       const img = tile.querySelector('.video-fallback');
       const v = tile.querySelector('video');
       const ph = tile.querySelector('.video-ph');
+      const entry = state.peers.get(f.fromMemberId);
       if (img) img.src = f.payload;
-      if (!v || v.videoWidth === 0) {
+      if (!isWebTileNativeActive(v, entry)) {
         if (img) img.style.display = 'block';
         if (ph) ph.style.display = 'none';
         const st = tile.querySelector('.lbl-state');
-        if (st) st.textContent = '中继画面';
+        if (st) st.textContent = 'WS中继';
       }
     }
   }
@@ -1935,7 +2068,7 @@ function renderVideoGrid() {
         playWebTileVideo(v);
       }
     }
-    const hasNativeRendered = Boolean(hasLiveTrack && v.videoWidth > 0);
+    const hasNativeRendered = isWebTileNativeActive(v, peerEntry);
     const fbRec = state.fallbackFramesByPeer.get(p.memberId);
     const hasFreshFallback = Boolean(!p.camOff && fbRec && fbRec.src && (Date.now() - fbRec.at < 5000));
     if (fbRec && Date.now() - fbRec.at >= 5000) {

@@ -21,6 +21,7 @@ import com.familychat.shared.P2pRelayPacket
 import com.familychat.shared.P2pRelayResponse
 import com.familychat.shared.PasscodeAuthRequest
 import com.familychat.shared.RoomDto
+import com.familychat.shared.SendMessageRequest
 import com.familychat.shared.ServerInfoDto
 import com.familychat.shared.TsnetJoinRequest
 import com.familychat.shared.UpdateFallbackDomainsRequest
@@ -100,6 +101,20 @@ class ChatApiClient {
         }
     }
 
+    private val mediaClient = HttpClient(OkHttp) {
+        engine {
+            config {
+                connectTimeout(15, TimeUnit.SECONDS)
+                readTimeout(180, TimeUnit.SECONDS)
+                writeTimeout(180, TimeUnit.SECONDS)
+                callTimeout(0, TimeUnit.MILLISECONDS)
+            }
+        }
+        install(ContentNegotiation) {
+            json(json)
+        }
+    }
+
     private val probeClient = HttpClient(OkHttp) {
         engine {
             config {
@@ -135,6 +150,7 @@ class ChatApiClient {
 
     fun close() {
         runCatching { restClient.close() }
+        runCatching { mediaClient.close() }
         runCatching { probeClient.close() }
         runCatching { wsClient.close() }
     }
@@ -334,6 +350,21 @@ class ChatApiClient {
         ensureSuccess(resp).body()
     }
 
+    suspend fun sendMessageRest(
+        baseUrl: String,
+        token: String,
+        roomId: String,
+        request: SendMessageRequest
+    ): Result<MessageDto> = runCatching {
+        val encodedRoomId = encodePathSegment(roomId)
+        val resp = client.post("${normalizeUrl(baseUrl)}/api/v1/rooms/$encodedRoomId/messages") {
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        ensureSuccess(resp).body()
+    }
+
     suspend fun uploadEncryptedMedia(
         baseUrl: String,
         token: String,
@@ -341,7 +372,7 @@ class ChatApiClient {
         encryptedBytes: ByteArray
     ): Result<MediaUploadResponse> = runCatching {
         val encodedRoomId = encodePathSegment(roomId)
-        val resp = client.post("${normalizeUrl(baseUrl)}/api/v1/rooms/$encodedRoomId/media") {
+        val resp = mediaClient.post("${normalizeUrl(baseUrl)}/api/v1/rooms/$encodedRoomId/media") {
             header(HttpHeaders.Authorization, "Bearer $token")
             contentType(ContentType.Application.OctetStream)
             setBody(encryptedBytes)
@@ -353,24 +384,28 @@ class ChatApiClient {
         baseUrl: String,
         token: String,
         roomId: String,
-        encryptedFile: File
+        encryptedFile: File,
+        onProgress: (Int) -> Unit = {}
     ): Result<MediaUploadResponse> = runCatching {
         require(encryptedFile.exists() && encryptedFile.isFile && encryptedFile.length() > 0L) {
             "加密媒体文件为空"
         }
+        val totalBytes = encryptedFile.length().coerceAtLeast(1L)
         val encodedRoomId = encodePathSegment(roomId)
         val targetUrl = "${normalizeUrl(baseUrl)}/api/v1/rooms/$encodedRoomId/media"
         withContext(Dispatchers.IO) {
             val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 10_000
+                connectTimeout = 15_000
                 readTimeout = 300_000
                 doOutput = true
                 setRequestProperty("Authorization", "Bearer $token")
                 setRequestProperty("Content-Type", "application/octet-stream")
-                setFixedLengthStreamingMode(encryptedFile.length())
+                setFixedLengthStreamingMode(totalBytes)
             }
             try {
+                var sentBytes = 0L
+                var lastPct = -1
                 conn.outputStream.use { out ->
                     FileInputStream(encryptedFile).use { inp ->
                         val buf = ByteArray(64 * 1024)
@@ -378,8 +413,15 @@ class ChatApiClient {
                             val n = inp.read(buf)
                             if (n <= 0) break
                             out.write(buf, 0, n)
+                            sentBytes += n
+                            val pct = ((sentBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(pct)
+                            }
                         }
                     }
+                    out.flush()
                 }
                 val code = conn.responseCode
                 val bodyText = (if (code in 200..299) conn.inputStream else conn.errorStream)
@@ -394,6 +436,7 @@ class ChatApiClient {
                         ?: "上传失败 ($code)"
                     throw IllegalStateException(errMsg)
                 }
+                onProgress(100)
                 json.decodeFromString<MediaUploadResponse>(bodyText)
             } finally {
                 conn.disconnect()
@@ -409,7 +452,7 @@ class ChatApiClient {
     ): Result<ByteArray> = runCatching {
         val encodedRoomId = encodePathSegment(roomId)
         val encodedMediaId = encodePathSegment(mediaId)
-        val resp = client.get("${normalizeUrl(baseUrl)}/api/v1/rooms/$encodedRoomId/media/$encodedMediaId") {
+        val resp = mediaClient.get("${normalizeUrl(baseUrl)}/api/v1/rooms/$encodedRoomId/media/$encodedMediaId") {
             header(HttpHeaders.Authorization, "Bearer $token")
         }
         ensureSuccess(resp).body()

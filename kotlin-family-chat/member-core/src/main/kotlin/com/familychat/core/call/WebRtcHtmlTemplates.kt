@@ -11,7 +11,7 @@ internal const val WEBRTC_CALL_HTML = """
   #remote { position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:cover; background:transparent; z-index:2; transform:translateZ(0); }
   #remote-fallback { position:absolute; inset:0; width:100%; height:100%; display:none; object-fit:cover; background:#090D16; z-index:4; }
   #local { position:fixed; right:16px; top:128px; width:112px; height:158px; display:none; border-radius:14px; object-fit:cover; border:2px solid rgba(255,255,255,0.28); background:#1E293B; z-index:20; pointer-events:none; transform:scaleX(-1) translateZ(0); }
-  #relay-capture { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0.01; pointer-events:none; z-index:-1; }
+  #relay-capture { position:fixed; left:0; top:0; width:64px; height:48px; opacity:0.002; pointer-events:none; z-index:0; }
 </style>
 </head>
 <body>
@@ -36,8 +36,11 @@ internal const val WEBRTC_CALL_HTML = """
   let relayTimer = null;
   let watchdogTimer = null;
   let relayCanvas = null;
+  let relayImageCapture = null;
+  let relayCaptureBusy = false;
   let lastRelayReceivedAt = 0;
   let peerSignaledAccepted = false;
+  let remoteFrameState = { count: 0, advancedAt: 0 };
 
   function reportStatus(msg) {
     try {
@@ -126,11 +129,38 @@ internal const val WEBRTC_CALL_HTML = """
     }
   }
 
+  function readDecodedFrames(v) {
+    if (!v) return 0;
+    try {
+      if (typeof v.getVideoPlaybackQuality === 'function') {
+        const q = v.getVideoPlaybackQuality();
+        if (q && typeof q.totalVideoFrames === 'number') return q.totalVideoFrames;
+      }
+    } catch (e) {}
+    return typeof v.webkitDecodedFrameCount === 'number' ? v.webkitDecodedFrameCount : 0;
+  }
+
+  function isOneToOneNativeVideoActive() {
+    const remoteEl = document.getElementById('remote');
+    if (!remoteEl || !pc) return false;
+    const iceOk = pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed';
+    if (!iceOk || remoteEl.videoWidth <= 0 || remoteEl.readyState < 2) return false;
+    const hasCounter = (typeof remoteEl.getVideoPlaybackQuality === 'function') || ('webkitDecodedFrameCount' in remoteEl);
+    const cnt = readDecodedFrames(remoteEl);
+    const now = Date.now();
+    if (cnt > remoteFrameState.count) {
+      remoteFrameState.count = cnt;
+      remoteFrameState.advancedAt = now;
+    }
+    if (!hasCounter) return !remoteEl.paused;
+    return remoteFrameState.count > 0 && (now - remoteFrameState.advancedAt < 3500);
+  }
+
   function updateFallbackVisibility() {
     const remoteEl = document.getElementById('remote');
     const fbEl = document.getElementById('remote-fallback');
     if (!remoteEl || !fbEl) return;
-    const nativeHasFrame = remoteEl.videoWidth > 0 && remoteEl.readyState >= 2;
+    const nativeHasFrame = isOneToOneNativeVideoActive();
     const hasRecentRelay = (Date.now() - lastRelayReceivedAt < 5000) && Boolean(fbEl.getAttribute('src'));
     if (nativeHasFrame) {
       remoteEl.style.opacity = '1';
@@ -171,13 +201,13 @@ internal const val WEBRTC_CALL_HTML = """
     };
     remoteEl.onplaying = () => {
       updateFallbackVisibility();
-      if (remoteEl.videoWidth > 0) {
+      if (isOneToOneNativeVideoActive()) {
         reportStatus('WebRTC P2P加密视频中 (' + remoteEl.videoWidth + 'x' + remoteEl.videoHeight + ')');
       }
     };
     remoteEl.onresize = () => {
       updateFallbackVisibility();
-      if (remoteEl.videoWidth > 0) {
+      if (isOneToOneNativeVideoActive()) {
         reportStatus('WebRTC P2P加密视频中 (' + remoteEl.videoWidth + 'x' + remoteEl.videoHeight + ')');
       }
       playRemoteVideoSafely();
@@ -227,13 +257,65 @@ internal const val WEBRTC_CALL_HTML = """
           playRemoteVideoSafely();
         }
         updateFallbackVisibility();
-        if (remoteEl.videoWidth > 0) {
+        if (isOneToOneNativeVideoActive()) {
           reportStatus('WebRTC P2P加密视频中 (' + remoteEl.videoWidth + 'x' + remoteEl.videoHeight + ')');
         }
       } else {
         updateFallbackVisibility();
       }
-    }, 1000);
+    }, 800);
+  }
+
+  function captureAndPostOneToOneRelayFrame() {
+    if (relayCaptureBusy || !localStream || desiredCamOff) return;
+    const track = localStream.getVideoTracks()[0];
+    if (!track || track.readyState !== 'live') return;
+    if (!relayCanvas) {
+      relayCanvas = document.createElement('canvas');
+      relayCanvas.width = 320;
+      relayCanvas.height = 240;
+    }
+    const ctx = relayCanvas.getContext('2d');
+    if (!ctx) return;
+    const localEl = document.getElementById('local');
+    const capEl = document.getElementById('relay-capture');
+    const srcEl = (localEl && localEl.videoWidth > 0 && localEl.readyState >= 2) ? localEl : capEl;
+    if (srcEl) {
+      if (srcEl.srcObject !== localStream) {
+        srcEl.srcObject = localStream;
+        srcEl.play().catch(() => {});
+      }
+      if (srcEl.videoWidth > 0 && srcEl.readyState >= 2) {
+        ctx.drawImage(srcEl, 0, 0, 320, 240);
+        const dataUrl = relayCanvas.toDataURL('image/jpeg', 0.52);
+        if (window.HearthNativeCall && window.HearthNativeCall.postMediaFrame) {
+          window.HearthNativeCall.postMediaFrame('video', dataUrl);
+        }
+        return;
+      }
+    }
+    if (typeof ImageCapture !== 'undefined') {
+      try {
+        if (!relayImageCapture || relayImageCapture.track !== track) {
+          relayImageCapture = new ImageCapture(track);
+        }
+        relayCaptureBusy = true;
+        relayImageCapture.grabFrame().then((bitmap) => {
+          ctx.drawImage(bitmap, 0, 0, 320, 240);
+          if (bitmap.close) bitmap.close();
+          const dataUrl = relayCanvas.toDataURL('image/jpeg', 0.52);
+          if (window.HearthNativeCall && window.HearthNativeCall.postMediaFrame) {
+            window.HearthNativeCall.postMediaFrame('video', dataUrl);
+          }
+        }).catch(() => {
+          relayImageCapture = null;
+        }).finally(() => {
+          relayCaptureBusy = false;
+        });
+      } catch (e) {
+        relayCaptureBusy = false;
+      }
+    }
   }
 
   function startOneToOneRelayPump() {
@@ -242,42 +324,15 @@ internal const val WEBRTC_CALL_HTML = """
       if (lastMediaType !== 'video' || desiredCamOff || !localStream || !localStream.getVideoTracks().length) return;
       if (!pc) return;
       if (isCaller && !peerSignaledAccepted && !pc.remoteDescription) return;
-      const remoteEl = document.getElementById('remote');
-      const iceState = pc.iceConnectionState;
-      const nativeOk = Boolean(
-        remoteEl &&
-        remoteEl.videoWidth > 0 &&
-        (iceState === 'connected' || iceState === 'completed')
-      );
-      if (nativeOk) {
+      if (isOneToOneNativeVideoActive()) {
         updateFallbackVisibility();
         return;
       }
+      const iceState = pc.iceConnectionState;
       const needFallback = (iceState === 'failed' || iceState === 'disconnected') ||
-        (callStartedAt > 0 && (Date.now() - callStartedAt > 2400));
+        (callStartedAt > 0 && (Date.now() - callStartedAt > 1000));
       if (!needFallback) return;
-
-      const localEl = document.getElementById('local');
-      const capEl = document.getElementById('relay-capture');
-      const srcEl = (localEl && localEl.videoWidth > 0) ? localEl : capEl;
-      if (!srcEl) return;
-      if (srcEl.srcObject !== localStream) {
-        srcEl.srcObject = localStream;
-        srcEl.play().catch(() => {});
-      }
-      if (!srcEl.videoWidth) return;
-      if (!relayCanvas) {
-        relayCanvas = document.createElement('canvas');
-        relayCanvas.width = 320;
-        relayCanvas.height = 240;
-      }
-      const ctx = relayCanvas.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(srcEl, 0, 0, 320, 240);
-      const dataUrl = relayCanvas.toDataURL('image/jpeg', 0.5);
-      if (window.HearthNativeCall && window.HearthNativeCall.postMediaFrame) {
-        window.HearthNativeCall.postMediaFrame('video', dataUrl);
-      }
+      captureAndPostOneToOneRelayFrame();
     }, 170);
   }
 
@@ -290,6 +345,9 @@ internal const val WEBRTC_CALL_HTML = """
       clearInterval(watchdogTimer);
       watchdogTimer = null;
     }
+    relayImageCapture = null;
+    relayCaptureBusy = false;
+    remoteFrameState = { count: 0, advancedAt: 0 };
     const capEl = document.getElementById('relay-capture');
     if (capEl) capEl.srcObject = null;
   }
@@ -492,12 +550,11 @@ internal const val WEBRTC_CALL_HTML = """
     if (kind !== 'video' || !payload) return;
     lastRelayReceivedAt = Date.now();
     const fbEl = document.getElementById('remote-fallback');
-    const remoteEl = document.getElementById('remote');
     if (fbEl) {
       fbEl.src = payload;
     }
-    if (!remoteEl || remoteEl.videoWidth === 0) {
-      updateFallbackVisibility();
+    updateFallbackVisibility();
+    if (!isOneToOneNativeVideoActive()) {
       reportStatus('加密中继视频通话中');
     }
   };
@@ -541,7 +598,7 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
 <style>
   * { box-sizing:border-box; }
   html, body { margin:0; padding:0; width:100%; height:100%; background:#0B111E; font-family:sans-serif; overflow:auto; }
-  #relay-capture { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0.01; pointer-events:none; z-index:-1; }
+  #relay-capture { position:fixed; left:0; top:0; width:64px; height:48px; opacity:0.002; pointer-events:none; z-index:0; }
   #grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; padding:8px; width:100%; min-height:100%; align-content:start; }
   .tile { position:relative; background:#151F32; border:1px solid #24324D; border-radius:10px; overflow:hidden; aspect-ratio:4/3; }
   .tile video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; background:transparent; z-index:1; transform:translateZ(0); }
@@ -567,10 +624,13 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
   const peerFirstSeenAt = new Map();
   const earlyIceByPeer = new Map();
   const fallbackFramesByPeer = new Map();
+  const decodedFrameTracker = new Map();
   let syncQueue = Promise.resolve();
   let relayTimer = null;
   let watchdogTimer = null;
   let relayCanvas = null;
+  let relayImageCapture = null;
+  let relayCaptureBusy = false;
 
   function reportNotice(msg) {
     try {
@@ -629,6 +689,34 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
     }
   }
 
+  function readMultiDecodedFrames(v) {
+    if (!v) return 0;
+    try {
+      if (typeof v.getVideoPlaybackQuality === 'function') {
+        const q = v.getVideoPlaybackQuality();
+        if (q && typeof q.totalVideoFrames === 'number') return q.totalVideoFrames;
+      }
+    } catch (e) {}
+    return typeof v.webkitDecodedFrameCount === 'number' ? v.webkitDecodedFrameCount : 0;
+  }
+
+  function isMultiPeerNativeActive(peerId, v, entry) {
+    if (!v || !entry) return false;
+    const iceOk = entry.pc.iceConnectionState === 'connected' || entry.pc.iceConnectionState === 'completed';
+    if (!iceOk || v.videoWidth <= 0 || v.readyState < 2) return false;
+    const hasCounter = (typeof v.getVideoPlaybackQuality === 'function') || ('webkitDecodedFrameCount' in v);
+    const cnt = readMultiDecodedFrames(v);
+    const now = Date.now();
+    const st = decodedFrameTracker.get(peerId) || { count: 0, advancedAt: 0 };
+    if (cnt > st.count) {
+      st.count = cnt;
+      st.advancedAt = now;
+    }
+    decodedFrameTracker.set(peerId, st);
+    if (!hasCounter) return !v.paused;
+    return st.count > 0 && (now - st.advancedAt < 3500);
+  }
+
   function startMultiRelayPump() {
     if (!watchdogTimer) {
       watchdogTimer = setInterval(() => {
@@ -647,11 +735,11 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         participants.forEach(p => {
           if (p.memberId === myId) return;
           const seenAt = peerFirstSeenAt.get(p.memberId) || now;
-          if (!peers.has(p.memberId) && (now - seenAt > 2400)) {
+          if (!peers.has(p.memberId) && (now - seenAt > 1800)) {
             initiateOfferToPeer(p.memberId, p.joinedAt || 0);
           }
         });
-      }, 1000);
+      }, 800);
     }
     if (relayTimer) return;
     relayTimer = setInterval(() => {
@@ -664,22 +752,14 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         const entry = peers.get(p.memberId);
         const tile = grid ? Array.from(grid.children).find(el => el.dataset && el.dataset.tileId === p.memberId) : null;
         const v = tile ? tile.querySelector('video') : null;
-        const nativeOk = Boolean(v && v.videoWidth > 0 && entry && (entry.pc.iceConnectionState === 'connected' || entry.pc.iceConnectionState === 'completed'));
-        const stalled = !entry || entry.pc.iceConnectionState === 'failed' || entry.pc.iceConnectionState === 'disconnected' || (Date.now() - (entry.joinedAt || 0) > 2400);
+        const nativeOk = isMultiPeerNativeActive(p.memberId, v, entry);
+        const stalled = !entry || entry.pc.iceConnectionState === 'failed' || entry.pc.iceConnectionState === 'disconnected' || (Date.now() - (entry.joinedAt || 0) > 1000);
         if (!nativeOk && stalled) needPeers.push(p.memberId);
       });
       if (!needPeers.length) return;
 
-      const localTile = grid ? Array.from(grid.children).find(el => el.dataset && el.dataset.tileId === '__local__') : null;
-      const localTileVideo = localTile ? localTile.querySelector('video') : null;
-      const capEl = document.getElementById('relay-capture');
-      const srcEl = (localTileVideo && localTileVideo.videoWidth > 0) ? localTileVideo : capEl;
-      if (!srcEl) return;
-      if (srcEl.srcObject !== localStream) {
-        srcEl.srcObject = localStream;
-        srcEl.play().catch(() => {});
-      }
-      if (!srcEl.videoWidth) return;
+      const track = localStream.getVideoTracks()[0];
+      if (!track || track.readyState !== 'live') return;
       if (!relayCanvas) {
         relayCanvas = document.createElement('canvas');
         relayCanvas.width = 320;
@@ -687,11 +767,49 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       }
       const ctx = relayCanvas.getContext('2d');
       if (!ctx) return;
-      ctx.drawImage(srcEl, 0, 0, 320, 240);
-      const dataUrl = relayCanvas.toDataURL('image/jpeg', 0.48);
-      needPeers.forEach(pid => {
-        window.HearthMultiVideo.postRoomMediaFrame(pid, 'video', dataUrl);
-      });
+
+      const localTile = grid ? Array.from(grid.children).find(el => el.dataset && el.dataset.tileId === '__local__') : null;
+      const localTileVideo = localTile ? localTile.querySelector('video') : null;
+      const capEl = document.getElementById('relay-capture');
+      const srcEl = (localTileVideo && localTileVideo.videoWidth > 0 && localTileVideo.readyState >= 2) ? localTileVideo : capEl;
+      if (srcEl) {
+        if (srcEl.srcObject !== localStream) {
+          srcEl.srcObject = localStream;
+          srcEl.play().catch(() => {});
+        }
+        if (srcEl.videoWidth > 0 && srcEl.readyState >= 2) {
+          ctx.drawImage(srcEl, 0, 0, 320, 240);
+          const dataUrl = relayCanvas.toDataURL('image/jpeg', 0.48);
+          needPeers.forEach(pid => {
+            window.HearthMultiVideo.postRoomMediaFrame(pid, 'video', dataUrl);
+          });
+          return;
+        }
+      }
+      if (!relayCaptureBusy && typeof ImageCapture !== 'undefined') {
+        try {
+          if (!relayImageCapture || relayImageCapture.track !== track) {
+            relayImageCapture = new ImageCapture(track);
+          }
+          relayCaptureBusy = true;
+          relayImageCapture.grabFrame().then((bitmap) => {
+            ctx.drawImage(bitmap, 0, 0, 320, 240);
+            if (bitmap.close) bitmap.close();
+            const dataUrl = relayCanvas.toDataURL('image/jpeg', 0.48);
+            needPeers.forEach(pid => {
+              if (window.HearthMultiVideo) {
+                window.HearthMultiVideo.postRoomMediaFrame(pid, 'video', dataUrl);
+              }
+            });
+          }).catch(() => {
+            relayImageCapture = null;
+          }).finally(() => {
+            relayCaptureBusy = false;
+          });
+        } catch (e) {
+          relayCaptureBusy = false;
+        }
+      }
     }, 180);
   }
 
@@ -704,6 +822,9 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       clearInterval(watchdogTimer);
       watchdogTimer = null;
     }
+    relayImageCapture = null;
+    relayCaptureBusy = false;
+    decodedFrameTracker.clear();
     const capEl = document.getElementById('relay-capture');
     if (capEl) capEl.srcObject = null;
   }
@@ -923,7 +1044,7 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         v.srcObject = entry.stream;
         playTileVideo(v);
       }
-      const hasNativeRendered = Boolean(hasLiveTrack && v.videoWidth > 0);
+      const hasNativeRendered = isMultiPeerNativeActive(p.memberId, v, entry);
       const fbRec = fallbackFramesByPeer.get(p.memberId);
       const hasFreshFallback = Boolean(!p.camOff && fbRec && fbRec.src && (Date.now() - fbRec.at < 5000));
       if (hasFreshFallback && !hasNativeRendered) {
@@ -1084,7 +1205,8 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       const v = tile.querySelector('video');
       const ph = tile.querySelector('.ph');
       if (fbImg) fbImg.src = payload;
-      if (!v || v.videoWidth === 0) {
+      const entry = peers.get(peerId);
+      if (!isMultiPeerNativeActive(peerId, v, entry)) {
         if (fbImg) fbImg.style.display = 'block';
         if (ph) ph.style.display = 'none';
         const st = tile.querySelector('.lbl-state');

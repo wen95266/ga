@@ -846,56 +846,15 @@ class KtorChatEngine(
             is WsClientFrame.Ping -> sendToSession(session, WsServerFrame.Pong(frame.timestamp))
 
             is WsClientFrame.SendMessage -> {
-                if (frame.ciphertext.isBlank() || frame.iv.isBlank()) {
-                    sendToSession(session, WsServerFrame.ErrorFrame("消息密文或随机向量不能为空"))
-                    return
-                }
-                val room = db.roomDao().findById(frame.roomId)
-                if (room == null) {
-                    sendToSession(session, WsServerFrame.ErrorFrame("目标频道不存在"))
-                    return
-                }
-                if (!canMemberAccessRoom(sender, room)) {
-                    sendToSession(session, WsServerFrame.ErrorFrame("您未被授权在该频道发言"))
-                    return
-                }
-                val messageId = frame.clientMessageId.ifBlank { UUID.randomUUID().toString() }
-                if (room.isPrivate) {
-                    val existing = db.messageDao().findById(messageId)
-                    if (existing != null) {
-                        sendToSession(session, WsServerFrame.NewMessage(existing.toDto()))
-                        return
-                    }
-                    val entity = MessageEntity(
-                        id = messageId,
-                        roomId = frame.roomId,
-                        senderId = sender.id,
-                        senderName = sender.displayName,
-                        senderRole = sender.roleLabel,
-                        ciphertext = frame.ciphertext,
-                        iv = frame.iv,
-                        createdAt = System.currentTimeMillis()
-                    )
-                    db.messageDao().insert(entity)
-                    broadcastMessageToRoom(room, WsServerFrame.NewMessage(entity.toDto()))
-                } else {
-                    val dto = MessageDto(
-                        id = messageId,
-                        roomId = frame.roomId,
-                        senderId = sender.id,
-                        senderName = sender.displayName,
-                        senderRole = sender.roleLabel,
-                        ciphertext = frame.ciphertext,
-                        iv = frame.iv,
-                        createdAt = System.currentTimeMillis()
-                    )
-                    enqueueDistributedMessage(room, dto, excludeMemberId = sender.id)
-                    recordDistributedAiContext(room, dto)
-                    broadcastMessageToRoom(room, WsServerFrame.NewMessage(dto))
-                }
-
-                if (room.aiEnabled && sender.id != HearthProtocol.AI_SENDER_ID) {
-                    aiChannel?.trySend(ChannelAiTask(room, messageId, frame.ciphertext, frame.iv))
+                postMessageFromMember(
+                    sender = sender,
+                    roomId = frame.roomId,
+                    ciphertext = frame.ciphertext,
+                    iv = frame.iv,
+                    clientMessageId = frame.clientMessageId,
+                    replySession = session
+                ).onFailure { err ->
+                    sendToSession(session, WsServerFrame.ErrorFrame(err.message ?: "消息发送失败"))
                 }
             }
 
@@ -1068,6 +1027,82 @@ class KtorChatEngine(
         }
     }
 
+    private val recentDistributedMessages = ConcurrentHashMap<String, MessageDto>()
+
+    internal suspend fun postMessageFromMember(
+        sender: MemberEntity,
+        roomId: String,
+        ciphertext: String,
+        iv: String,
+        clientMessageId: String,
+        replySession: DefaultWebSocketSession? = null
+    ): Result<MessageDto> {
+        if (ciphertext.isBlank() || iv.isBlank()) {
+            return Result.failure(IllegalArgumentException("消息密文或随机向量不能为空"))
+        }
+        val room = db.roomDao().findById(roomId)
+            ?: return Result.failure(NoSuchElementException("目标频道不存在"))
+        if (!canMemberAccessRoom(sender, room)) {
+            return Result.failure(SecurityException("您未被授权在该频道发言"))
+        }
+        val messageId = clientMessageId.ifBlank { UUID.randomUUID().toString() }
+        val resultDto: MessageDto = if (room.isPrivate) {
+            val existing = db.messageDao().findById(messageId)
+            if (existing != null) {
+                val dto = existing.toDto()
+                if (replySession != null) {
+                    sendToSession(replySession, WsServerFrame.NewMessage(dto))
+                }
+                return Result.success(dto)
+            }
+            val entity = MessageEntity(
+                id = messageId,
+                roomId = roomId,
+                senderId = sender.id,
+                senderName = sender.displayName,
+                senderRole = sender.roleLabel,
+                ciphertext = ciphertext,
+                iv = iv,
+                createdAt = System.currentTimeMillis()
+            )
+            db.messageDao().insert(entity)
+            entity.toDto().also { dto ->
+                broadcastMessageToRoom(room, WsServerFrame.NewMessage(dto))
+            }
+        } else {
+            val dedupKey = "${room.id}:$messageId"
+            recentDistributedMessages[dedupKey]?.let { existingDto ->
+                if (replySession != null) {
+                    sendToSession(replySession, WsServerFrame.NewMessage(existingDto))
+                }
+                return Result.success(existingDto)
+            }
+            val dto = MessageDto(
+                id = messageId,
+                roomId = roomId,
+                senderId = sender.id,
+                senderName = sender.displayName,
+                senderRole = sender.roleLabel,
+                ciphertext = ciphertext,
+                iv = iv,
+                createdAt = System.currentTimeMillis()
+            )
+            if (recentDistributedMessages.size > 800) {
+                recentDistributedMessages.keys.take(200).forEach { recentDistributedMessages.remove(it) }
+            }
+            recentDistributedMessages[dedupKey] = dto
+            enqueueDistributedMessage(room, dto, excludeMemberId = sender.id)
+            recordDistributedAiContext(room, dto)
+            broadcastMessageToRoom(room, WsServerFrame.NewMessage(dto))
+            dto
+        }
+
+        if (room.aiEnabled && sender.id != HearthProtocol.AI_SENDER_ID) {
+            aiChannel?.trySend(ChannelAiTask(room, messageId, ciphertext, iv))
+        }
+        return Result.success(resultDto)
+    }
+
     private suspend fun relayCallFrame(
         senderId: String,
         targetMemberId: String,
@@ -1081,13 +1116,7 @@ class KtorChatEngine(
                 .filter { it.key != senderId }
                 .flatMap { it.value.toList() }
         }
-        targets.forEach { session ->
-            runCatching {
-                withTimeoutOrNull(2500L) {
-                    session.send(Frame.Text(encoded))
-                }
-            }
-        }
+        dispatchRawFrameToSessions(targets, encoded, timeoutMs = 1500L)
     }
 
     private fun relayEphemeralMediaFrameNonBlocking(
@@ -1436,15 +1465,10 @@ class KtorChatEngine(
         }
         val encoded = json.encodeToString<WsServerFrame>(frame)
         val eligibleIds = eligibleMemberIdsForRoom(room)
-        broadcastMutex.withLock {
-            connections.forEach { (memberId, sessions) ->
-                if (memberId in eligibleIds) {
-                    sessions.forEach { session ->
-                        runCatching { withTimeoutOrNull(2500L) { session.send(Frame.Text(encoded)) } }
-                    }
-                }
-            }
-        }
+        val targets = connections.entries
+            .filter { it.key in eligibleIds }
+            .flatMap { it.value.toList() }
+        dispatchRawFrameToSessions(targets, encoded)
     }
 
     internal suspend fun broadcastRoomUpdate(
@@ -1457,26 +1481,66 @@ class KtorChatEngine(
             json.encodeToString<WsServerFrame>(WsServerFrame.RoomRemoved(room.id))
         } else null
         val eligibleIds = eligibleMemberIdsForRoom(room)
-        broadcastMutex.withLock {
-            connections.forEach { (memberId, sessions) ->
-                val canSee = memberId in eligibleIds
-                val payload = if (canSee) visibleEncoded else removedEncoded
-                if (payload != null) {
-                    sessions.forEach { session ->
-                        runCatching { withTimeoutOrNull(2500L) { session.send(Frame.Text(payload)) } }
-                    }
-                }
+        val visibleTargets = mutableListOf<DefaultWebSocketSession>()
+        val removedTargets = mutableListOf<DefaultWebSocketSession>()
+        connections.forEach { (memberId, sessions) ->
+            val snapshot = sessions.toList()
+            if (memberId in eligibleIds) {
+                visibleTargets.addAll(snapshot)
+            } else if (removedEncoded != null) {
+                removedTargets.addAll(snapshot)
             }
+        }
+        dispatchRawFrameToSessions(visibleTargets, visibleEncoded)
+        if (removedEncoded != null && removedTargets.isNotEmpty()) {
+            dispatchRawFrameToSessions(removedTargets, removedEncoded)
         }
     }
 
     private suspend fun broadcastFrame(frame: WsServerFrame) {
         val encoded = json.encodeToString<WsServerFrame>(frame)
-        broadcastMutex.withLock {
-            connections.values.flatten().forEach { session ->
-                runCatching { withTimeoutOrNull(2500L) { session.send(Frame.Text(encoded)) } }
+        val targets = connections.values.flatMap { it.toList() }
+        dispatchRawFrameToSessions(targets, encoded)
+    }
+
+    private suspend fun dispatchRawFrameToSessions(
+        targets: List<DefaultWebSocketSession>,
+        encoded: String,
+        timeoutMs: Long = 1800L
+    ) {
+        if (targets.isEmpty()) return
+        val scope = aiScope
+        if (scope != null) {
+            targets.forEach { session ->
+                scope.launch {
+                    val sent = runCatching {
+                        withTimeoutOrNull(timeoutMs) {
+                            session.send(Frame.Text(encoded))
+                            true
+                        }
+                    }.getOrNull()
+                    if (sent != true) {
+                        removeStaleSession(session)
+                    }
+                }
+            }
+        } else {
+            targets.forEach { session ->
+                val sent = runCatching {
+                    withTimeoutOrNull(timeoutMs) {
+                        session.send(Frame.Text(encoded))
+                        true
+                    }
+                }.getOrNull()
+                if (sent != true) {
+                    removeStaleSession(session)
+                }
             }
         }
+    }
+
+    private fun removeStaleSession(session: DefaultWebSocketSession) {
+        connections.forEach { (_, list) -> list.remove(session) }
     }
 
     private suspend fun sendToSession(session: DefaultWebSocketSession, frame: WsServerFrame) {

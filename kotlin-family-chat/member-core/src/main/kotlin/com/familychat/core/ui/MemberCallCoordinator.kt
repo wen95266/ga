@@ -24,6 +24,7 @@ internal class MemberCallCoordinator(
     private var readyOneToOneCallId: String? = null
     private var pendingIncomingAccept: WsServerFrame.CallAccept? = null
     private var pendingIncomingOffer: WsServerFrame.CallOffer? = null
+    private var pendingIncomingAnswer: WsServerFrame.CallAnswer? = null
     private val pendingIncomingIce = mutableListOf<WsServerFrame.CallIce>()
     private var videoRoomStageReady = false
     private val pendingVideoRoomSignals = mutableListOf<CallSignalEvent>()
@@ -57,6 +58,7 @@ internal class MemberCallCoordinator(
                 synchronized(callSignalLock) {
                     readyOneToOneCallId = null
                     pendingIncomingAccept = null
+                    pendingIncomingAnswer = null
                     if (pendingIncomingOffer?.callId != frame.callId) {
                         pendingIncomingOffer = null
                     }
@@ -131,7 +133,18 @@ internal class MemberCallCoordinator(
                         callSignals.emit(event)
                     }
                 } else {
-                    callSignals.emit(event)
+                    val curCall = uiState.value.activeCall
+                    val stageReadyNow = synchronized(callSignalLock) {
+                        if (curCall != null && curCall.callId == frame.callId && readyOneToOneCallId == frame.callId) {
+                            true
+                        } else {
+                            pendingIncomingAnswer = frame
+                            false
+                        }
+                    }
+                    if (stageReadyNow) {
+                        callSignals.emit(event)
+                    }
                 }
             }
             is WsServerFrame.CallIce -> {
@@ -202,6 +215,7 @@ internal class MemberCallCoordinator(
             readyOneToOneCallId = null
             pendingIncomingAccept = null
             pendingIncomingOffer = null
+            pendingIncomingAnswer = null
             pendingIncomingIce.clear()
         }
         uiState.update {
@@ -234,6 +248,7 @@ internal class MemberCallCoordinator(
         scope.launch {
             val acceptToEmit: WsServerFrame.CallAccept?
             val offerToEmit: WsServerFrame.CallOffer?
+            val answerToEmit: WsServerFrame.CallAnswer?
             val iceToEmit: List<WsServerFrame.CallIce>
             synchronized(callSignalLock) {
                 readyOneToOneCallId = callId
@@ -241,6 +256,8 @@ internal class MemberCallCoordinator(
                 if (acceptToEmit != null) pendingIncomingAccept = null
                 offerToEmit = pendingIncomingOffer?.takeIf { it.callId == callId }
                 if (offerToEmit != null) pendingIncomingOffer = null
+                answerToEmit = pendingIncomingAnswer?.takeIf { it.callId == callId }
+                if (answerToEmit != null) pendingIncomingAnswer = null
                 iceToEmit = pendingIncomingIce.filter { it.callId == callId }
                 pendingIncomingIce.removeAll { it.callId == callId }
             }
@@ -250,6 +267,11 @@ internal class MemberCallCoordinator(
             offerToEmit?.let { offer ->
                 callSignals.emit(
                     CallSignalEvent.RemoteOffer(offer.callId, offer.fromMemberId, offer.sdp, offer.mediaType)
+                )
+            }
+            answerToEmit?.let { answer ->
+                callSignals.emit(
+                    CallSignalEvent.RemoteAnswer(answer.callId, answer.fromMemberId, answer.sdp)
                 )
             }
             iceToEmit.forEach { ice ->
@@ -267,6 +289,7 @@ internal class MemberCallCoordinator(
             readyOneToOneCallId = null
             pendingIncomingAccept = null
             pendingIncomingOffer = null
+            pendingIncomingAnswer = null
             pendingIncomingIce.clear()
         }
         if (cur != null) {

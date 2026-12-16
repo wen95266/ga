@@ -633,6 +633,13 @@ data class MessageDto(
 )
 
 @Serializable
+data class SendMessageRequest(
+    val ciphertext: String,
+    val iv: String,
+    val clientMessageId: String = ""
+)
+
+@Serializable
 data class WipeTombstoneDto(
     val id: String,
     val roomId: String,

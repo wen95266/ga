@@ -676,6 +676,8 @@ private fun MessageBubbleRow(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var decodedBmp by remember(msg.id) { mutableStateOf<Bitmap?>(null) }
+    var imageLoadFailed by remember(msg.id) { mutableStateOf(false) }
+    var retryImageTick by remember(msg.id) { mutableStateOf(0) }
     var videoThumb by remember(msg.id) { mutableStateOf<Bitmap?>(null) }
     var videoLoading by remember(msg.id) { mutableStateOf(false) }
     var playingVideoFile by remember(msg.id) { mutableStateOf<File?>(null) }
@@ -688,11 +690,14 @@ private fun MessageBubbleRow(
     val isAudioFile = fileRef != null && HearthProtocol.isAudioMedia(fileRef.mimeType, fileRef.fileName)
     var fileSaving by remember(msg.id) { mutableStateOf(false) }
 
-    LaunchedEffect(msg.id, msg.text) {
+    LaunchedEffect(msg.id, msg.text, retryImageTick) {
         if (isImageRef) {
+            imageLoadFailed = false
             val mediaId = msg.text.removePrefix(HearthProtocol.MEDIA_IMAGE_REF_PREFIX).substringBefore(';').substringBefore('|').trim()
-            decodedBmp = viewModel.loadDecryptedImageBitmap(roomId, mediaId)
-        } else if (isVideoFile && fileRef != null) {
+            val bmp = viewModel.loadDecryptedImageBitmap(roomId, mediaId)
+            decodedBmp = bmp
+            if (bmp == null) imageLoadFailed = true
+        } else if (isVideoFile && fileRef != null && fileRef.sizeBytes <= 16L * 1024L * 1024L) {
             videoThumb = viewModel.loadDecryptedVideoThumbnail(roomId, fileRef.mediaId, fileRef.fileName)
         }
     }
@@ -741,6 +746,13 @@ private fun MessageBubbleRow(
                                     .fillMaxWidth()
                                     .height(170.dp)
                                     .clip(RoundedCornerShape(8.dp))
+                            )
+                        } else if (imageLoadFailed) {
+                            Text(
+                                text = "图片加载失败，点击重试",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BrandTeal,
+                                modifier = Modifier.clickable { retryImageTick++ }
                             )
                         } else {
                             Text("图片解密加载中...", style = MaterialTheme.typography.bodySmall, color = MutedInk)

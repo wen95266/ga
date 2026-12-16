@@ -30,6 +30,7 @@ import com.familychat.shared.LoginRequest
 import com.familychat.shared.MemberDto
 import com.familychat.shared.PasscodeAuthRequest
 import com.familychat.shared.RoomDto
+import com.familychat.shared.SendMessageRequest
 import com.familychat.shared.ServerInfoDto
 import com.familychat.shared.TsnetJoinRequest
 import com.familychat.shared.WsClientFrame
@@ -1617,6 +1618,54 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
     fun openDirectMessage(peer: MemberDto, onOpened: () -> Unit = {}) = chatPrivacyDelegate.openDirectMessage(peer, onOpened)
     fun wipeCurrentRoomMessages() = chatPrivacyDelegate.wipeCurrentRoomMessages()
 
+    private suspend fun deliverMessageWithRestFallback(
+        baseUrl: String,
+        token: String,
+        room: RoomDto,
+        ciphertext: String,
+        iv: String
+    ): Result<Unit> {
+        val clientMessageId = UUID.randomUUID().toString()
+        if (_uiState.value.wsConnected) {
+            val wsRes = apiClient.sendEncryptedMessage(
+                WsClientFrame.SendMessage(room.id, ciphertext, iv, clientMessageId)
+            )
+            if (wsRes.isSuccess) return Result.success(Unit)
+        }
+        if (token.isNotBlank()) {
+            val restRes = apiClient.sendMessageRest(
+                baseUrl = baseUrl,
+                token = token,
+                roomId = room.id,
+                request = SendMessageRequest(
+                    ciphertext = ciphertext,
+                    iv = iv,
+                    clientMessageId = clientMessageId
+                )
+            )
+            if (restRes.isSuccess) {
+                val dto = restRes.getOrThrow()
+                if (!room.isPrivate) {
+                    chatPrivacyDelegate.saveDistributedMessageLocally(dto)
+                }
+                val decrypted = chatPrivacyDelegate.decryptDto(dto)
+                _uiState.update { cur ->
+                    val curRoomId = cur.activeRoom?.id ?: cur.rooms.firstOrNull()?.id
+                    if (curRoomId == dto.roomId && cur.messages.none { it.id == decrypted.id }) {
+                        cur.copy(messages = (cur.messages + decrypted).sortedBy { it.createdAt })
+                    } else {
+                        cur
+                    }
+                }
+                return Result.success(Unit)
+            }
+        }
+        if (chatPrivacyDelegate.trySendViaP2pMesh(room, ciphertext, iv)) {
+            return Result.success(Unit)
+        }
+        return Result.failure(IllegalStateException("消息发送失败：管理端连接中断且无可用 P2P 直连节点"))
+    }
+
     fun sendMessage(plaintext: String) {
         val trimmed = plaintext.trim()
         val state = _uiState.value
@@ -1626,19 +1675,13 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         if (trimmed.isBlank()) return
+        val baseUrl = state.serverUrl.ifBlank { "http://127.0.0.1:${HearthProtocol.DEFAULT_PORT}" }
         viewModelScope.launch {
             val enc = withContext(Dispatchers.Default) { CryptoBox.encrypt(trimmed, key) }
-            if (_uiState.value.wsConnected) {
-                val res = apiClient.sendEncryptedMessage(
-                    WsClientFrame.SendMessage(room.id, enc.ciphertext, enc.iv, UUID.randomUUID().toString())
-                )
-                if (res.isSuccess) return@launch
-            }
-            if (!chatPrivacyDelegate.trySendViaP2pMesh(room, enc.ciphertext, enc.iv)) {
-                _uiState.update {
-                    it.copy(error = "主备管理端离线，且当前无在线 tsnet 家庭节点可 P2P 直连转发")
+            deliverMessageWithRestFallback(baseUrl, state.token, room, enc.ciphertext, enc.iv)
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "消息发送失败，请重试") }
                 }
-            }
         }
     }
 
@@ -1659,16 +1702,10 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
             }
             val ref = "${HearthProtocol.MEDIA_IMAGE_REF_PREFIX}${uploaded.mediaId};$mimeType|${caption.trim()}"
             val encRef = withContext(Dispatchers.Default) { CryptoBox.encrypt(ref, key) }
-            val sendRes = if (_uiState.value.wsConnected) {
-                apiClient.sendEncryptedMessage(
-                    WsClientFrame.SendMessage(room.id, encRef.ciphertext, encRef.iv, UUID.randomUUID().toString())
-                )
-            } else {
-                Result.failure(IllegalStateException("ws offline"))
-            }
-            if (sendRes.isFailure && !chatPrivacyDelegate.trySendViaP2pMesh(room, encRef.ciphertext, encRef.iv)) {
-                _uiState.update { it.copy(error = "图片加密消息发送失败：连接已断开且无可用 P2P 节点") }
-            }
+            deliverMessageWithRestFallback(baseUrl, state.token, room, encRef.ciphertext, encRef.iv)
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "图片加密消息发送失败") }
+                }
         }
     }
 
@@ -1690,16 +1727,10 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
             voiceBytesCache.put(uploaded.mediaId, audioBytes)
             val ref = "${HearthProtocol.MEDIA_VOICE_REF_PREFIX}${uploaded.mediaId}:${durationSeconds.coerceIn(1, 120)}"
             val encRef = withContext(Dispatchers.Default) { CryptoBox.encrypt(ref, key) }
-            val sendRes = if (_uiState.value.wsConnected) {
-                apiClient.sendEncryptedMessage(
-                    WsClientFrame.SendMessage(room.id, encRef.ciphertext, encRef.iv, UUID.randomUUID().toString())
-                )
-            } else {
-                Result.failure(IllegalStateException("ws offline"))
-            }
-            if (sendRes.isFailure && !chatPrivacyDelegate.trySendViaP2pMesh(room, encRef.ciphertext, encRef.iv)) {
-                _uiState.update { it.copy(error = "语音消息发送失败：连接已断开且无可用 P2P 节点") }
-            }
+            deliverMessageWithRestFallback(baseUrl, state.token, room, encRef.ciphertext, encRef.iv)
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "语音消息发送失败") }
+                }
         }
     }
 
@@ -1735,16 +1766,10 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
             }
             val ref = "${HearthProtocol.MEDIA_FILE_REF_PREFIX}${uploaded.mediaId};$safeMime;${fileBytes.size};$safeName|${caption.trim()}"
             val encRef = withContext(Dispatchers.Default) { CryptoBox.encrypt(ref, key) }
-            val sendRes = if (_uiState.value.wsConnected) {
-                apiClient.sendEncryptedMessage(
-                    WsClientFrame.SendMessage(room.id, encRef.ciphertext, encRef.iv, UUID.randomUUID().toString())
-                )
-            } else {
-                Result.failure(IllegalStateException("ws offline"))
-            }
-            if (sendRes.isFailure && !chatPrivacyDelegate.trySendViaP2pMesh(room, encRef.ciphertext, encRef.iv)) {
-                _uiState.update { it.copy(error = "文件分享消息发送失败：连接已断开且无可用 P2P 节点") }
-            }
+            deliverMessageWithRestFallback(baseUrl, state.token, room, encRef.ciphertext, encRef.iv)
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.message ?: "文件分享消息发送失败") }
+                }
         }
     }
 
@@ -1781,16 +1806,8 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
                     val uploaded = apiClient.uploadEncryptedMedia(baseUrl, state.token, room.id, encBytes).getOrThrow()
                     val ref = "${HearthProtocol.MEDIA_IMAGE_REF_PREFIX}${uploaded.mediaId};image/jpeg|${caption.trim()}"
                     val encRef = withContext(Dispatchers.Default) { CryptoBox.encrypt(ref, key) }
-                    val sendRes = if (_uiState.value.wsConnected) {
-                        apiClient.sendEncryptedMessage(
-                            WsClientFrame.SendMessage(room.id, encRef.ciphertext, encRef.iv, UUID.randomUUID().toString())
-                        )
-                    } else {
-                        Result.failure(IllegalStateException("ws offline"))
-                    }
-                    if (sendRes.isFailure && !chatPrivacyDelegate.trySendViaP2pMesh(room, encRef.ciphertext, encRef.iv)) {
-                        _uiState.update { it.copy(error = "图片加密消息发送失败：连接已断开且无可用 P2P 节点") }
-                    }
+                    _uiState.update { it.copy(mediaTransferStatus = "正在发送图片消息...") }
+                    deliverMessageWithRestFallback(baseUrl, state.token, room, encRef.ciphertext, encRef.iv).getOrThrow()
                     return@launch
                 }
 
@@ -1839,25 +1856,26 @@ class MemberNodeViewModel(application: Application) : AndroidViewModel(applicati
                 }
 
                 val mbText = String.format("%.1f", finalLen / (1024.0 * 1024.0))
-                _uiState.update { it.copy(mediaTransferStatus = "正在加密上传 (${mbText}MB)...") }
+                _uiState.update { it.copy(mediaTransferStatus = "正在加密处理 (${mbText}MB)...") }
                 withContext(Dispatchers.IO) {
                     CryptoBox.encryptFile(uploadFile, encFile, key).getOrThrow()
                 }
-                val uploaded = apiClient.uploadEncryptedMediaFile(baseUrl, state.token, room.id, encFile).getOrThrow()
+                _uiState.update { it.copy(mediaTransferStatus = "正在上传加密文件 0% (${mbText}MB)...") }
+                val uploaded = apiClient.uploadEncryptedMediaFile(
+                    baseUrl = baseUrl,
+                    token = state.token,
+                    roomId = room.id,
+                    encryptedFile = encFile,
+                    onProgress = { pct ->
+                        _uiState.update { it.copy(mediaTransferStatus = "正在上传加密文件 $pct% (${mbText}MB)...") }
+                    }
+                ).getOrThrow()
                 val safeMime = HearthProtocol.inferMediaMimeType(finalName, finalMime).replace(';', '_').replace('|', '_')
                 val safeName = finalName.ifBlank { "shared_file" }.replace(';', '_').replace('|', '_')
                 val ref = "${HearthProtocol.MEDIA_FILE_REF_PREFIX}${uploaded.mediaId};$safeMime;$finalLen;$safeName|${caption.trim()}"
                 val encRef = withContext(Dispatchers.Default) { CryptoBox.encrypt(ref, key) }
-                val sendRes = if (_uiState.value.wsConnected) {
-                    apiClient.sendEncryptedMessage(
-                        WsClientFrame.SendMessage(room.id, encRef.ciphertext, encRef.iv, UUID.randomUUID().toString())
-                    )
-                } else {
-                    Result.failure(IllegalStateException("ws offline"))
-                }
-                if (sendRes.isFailure && !chatPrivacyDelegate.trySendViaP2pMesh(room, encRef.ciphertext, encRef.iv)) {
-                    _uiState.update { it.copy(error = "文件分享消息发送失败：连接已断开且无可用 P2P 节点") }
-                }
+                _uiState.update { it.copy(mediaTransferStatus = "正在同步发送至频道...") }
+                deliverMessageWithRestFallback(baseUrl, state.token, room, encRef.ciphertext, encRef.iv).getOrThrow()
             } catch (err: Exception) {
                 _uiState.update { it.copy(error = err.message ?: "处理或发送媒体失败") }
             } finally {

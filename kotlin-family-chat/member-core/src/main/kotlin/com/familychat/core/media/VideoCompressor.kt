@@ -20,6 +20,8 @@ import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Surface
 import com.familychat.shared.HearthProtocol
 import java.io.ByteArrayOutputStream
@@ -186,7 +188,7 @@ object VideoCompressor {
         val alreadyStandardSmall = inputFile.length() <= HearthProtocol.MEDIA_COMPRESS_THRESHOLD_BYTES &&
             vMime == MediaFormat.MIMETYPE_VIDEO_AVC &&
             (audioFormat == null || aMime == MediaFormat.MIMETYPE_AUDIO_AAC) &&
-            normalizedExt in setOf("mp4", "m4v", "mov")
+            normalizedExt in setOf("mp4", "m4v")
 
         if (alreadyStandardSmall) {
             runCatching { extractor.release() }
@@ -194,7 +196,7 @@ object VideoCompressor {
                 VideoCompressionResult(
                     outputFile = inputFile,
                     mimeType = "video/mp4",
-                    fileName = if (normalizedExt == "mov") "$baseName.mov" else "$baseName.mp4",
+                    fileName = "$baseName.mp4",
                     wasCompressed = false
                 )
             )
@@ -332,15 +334,31 @@ object VideoCompressor {
             videoExtractor.setDataSource(inputFile.absolutePath)
             videoExtractor.selectTrack(videoTrackIndex)
 
-            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encWidth, encHeight).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, encBitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, encFps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            }
+            fun buildAvcFormat(includeBaselineProfile: Boolean): MediaFormat =
+                MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encWidth, encHeight).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, encBitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, encFps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                    if (includeBaselineProfile) {
+                        setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                    }
+                }
 
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder = run {
+                val firstCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val configured = runCatching {
+                    firstCodec.configure(buildAvcFormat(includeBaselineProfile = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                }
+                if (configured.isSuccess) {
+                    firstCodec
+                } else {
+                    runCatching { firstCodec.release() }
+                    MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+                        configure(buildAvcFormat(includeBaselineProfile = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    }
+                }
+            }
             inputSurface = CodecInputSurface(encoder.createInputSurface())
             encoder.start()
 
@@ -364,8 +382,14 @@ object VideoCompressor {
             var decoderDone = false
             var encoderDone = false
             var lastReportedPct = -1
+            var encodedFrameCount = 0
+            var lastVideoPtsUs = -1L
+            var lastActivityMs = System.currentTimeMillis()
 
             while (!encoderDone) {
+                if (System.currentTimeMillis() - lastActivityMs > 25_000L) {
+                    throw IllegalStateException("视频编码响应超时")
+                }
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(timeoutUs)
                     if (inIdx >= 0) {
@@ -375,10 +399,11 @@ object VideoCompressor {
                             decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            val pts = videoExtractor.sampleTime
+                            val pts = videoExtractor.sampleTime.coerceAtLeast(0L)
                             decoder.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
                             videoExtractor.advance()
                         }
+                        lastActivityMs = System.currentTimeMillis()
                     }
                 }
 
@@ -389,6 +414,7 @@ object VideoCompressor {
                         encoderOutputAvailable = false
                         break
                     } else if (encStatus == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        lastActivityMs = System.currentTimeMillis()
                         if (!muxerStarted) {
                             muxVideoTrack = muxer.addTrack(encoder.outputFormat)
                             if (audioTrackIndex >= 0 && audioFormat != null) {
@@ -398,19 +424,27 @@ object VideoCompressor {
                             muxerStarted = true
                         }
                     } else if (encStatus >= 0) {
+                        lastActivityMs = System.currentTimeMillis()
                         val encodedData = encoder.getOutputBuffer(encStatus)
                         if (encodedData != null && bufferInfo.size > 0 &&
                             (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && muxerStarted
                         ) {
+                            if (bufferInfo.presentationTimeUs <= lastVideoPtsUs) {
+                                bufferInfo.presentationTimeUs = lastVideoPtsUs + 1L
+                            }
+                            lastVideoPtsUs = bufferInfo.presentationTimeUs
                             encodedData.position(bufferInfo.offset)
                             encodedData.limit(bufferInfo.offset + bufferInfo.size)
                             muxer.writeSampleData(muxVideoTrack, encodedData, bufferInfo)
-                            if (durationUs > 0L) {
-                                val pct = ((bufferInfo.presentationTimeUs * 90L) / durationUs).toInt().coerceIn(0, 90)
-                                if (pct != lastReportedPct) {
-                                    lastReportedPct = pct
-                                    onProgress(pct)
-                                }
+                            encodedFrameCount++
+                            val pct = if (durationUs > 0L) {
+                                ((bufferInfo.presentationTimeUs * 90L) / durationUs).toInt().coerceIn(0, 90)
+                            } else {
+                                (encodedFrameCount / 4).coerceIn(1, 88)
+                            }
+                            if (pct != lastReportedPct) {
+                                lastReportedPct = pct
+                                onProgress(pct)
                             }
                         }
                         val eos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
@@ -429,8 +463,9 @@ object VideoCompressor {
                     if (decStatus == MediaCodec.INFO_TRY_AGAIN_LATER) {
                         continue
                     } else if (decStatus == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        // Track format change handled automatically by SurfaceTexture
+                        lastActivityMs = System.currentTimeMillis()
                     } else if (decStatus >= 0) {
+                        lastActivityMs = System.currentTimeMillis()
                         val doRender = bufferInfo.size > 0
                         decoder.releaseOutputBuffer(decStatus, doRender)
                         if (doRender) {
@@ -457,17 +492,23 @@ object VideoCompressor {
                         ?.coerceAtLeast(128 * 1024) ?: (256 * 1024)
                     val aBuf = ByteBuffer.allocate(maxAudioBuf)
                     val aInfo = MediaCodec.BufferInfo()
+                    var lastAudioPtsUs = -1L
                     while (true) {
                         aInfo.offset = 0
                         val size = audioExtractor.readSampleData(aBuf, 0)
                         if (size < 0) break
-                        aInfo.size = size
-                        aInfo.presentationTimeUs = audioExtractor.sampleTime.coerceAtLeast(0L)
-                        val sampleFlags = audioExtractor.sampleFlags
-                        aInfo.flags = if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                            MediaCodec.BUFFER_FLAG_KEY_FRAME
-                        } else 0
-                        muxer.writeSampleData(muxAudioTrack, aBuf, aInfo)
+                        if (size > 0) {
+                            val rawPts = audioExtractor.sampleTime.coerceAtLeast(0L)
+                            val monoPts = if (rawPts <= lastAudioPtsUs) lastAudioPtsUs + 1L else rawPts
+                            lastAudioPtsUs = monoPts
+                            aInfo.size = size
+                            aInfo.presentationTimeUs = monoPts
+                            val sampleFlags = audioExtractor.sampleFlags
+                            aInfo.flags = if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                                MediaCodec.BUFFER_FLAG_KEY_FRAME
+                            } else 0
+                            muxer.writeSampleData(muxAudioTrack, aBuf, aInfo)
+                        }
                         audioExtractor.advance()
                     }
                 } finally {
@@ -555,6 +596,8 @@ private class CodecInputSurface(private var surface: Surface?) {
 
 private class OutputSurface : SurfaceTexture.OnFrameAvailableListener {
     private val textureRender = TextureRender()
+    private val callbackThread = HandlerThread("HearthVideoTex").apply { start() }
+    private val callbackHandler = Handler(callbackThread.looper)
     private var surfaceTexture: SurfaceTexture? = null
     var surface: Surface? = null
         private set
@@ -564,7 +607,7 @@ private class OutputSurface : SurfaceTexture.OnFrameAvailableListener {
     init {
         textureRender.surfaceCreated()
         surfaceTexture = SurfaceTexture(textureRender.textureId).also { st ->
-            st.setOnFrameAvailableListener(this)
+            st.setOnFrameAvailableListener(this, callbackHandler)
             surface = Surface(st)
         }
     }
@@ -601,10 +644,11 @@ private class OutputSurface : SurfaceTexture.OnFrameAvailableListener {
     }
 
     fun release() {
-        surface?.release()
+        runCatching { surface?.release() }
         surface = null
-        surfaceTexture?.release()
+        runCatching { surfaceTexture?.release() }
         surfaceTexture = null
+        runCatching { callbackThread.quitSafely() }
     }
 }
 

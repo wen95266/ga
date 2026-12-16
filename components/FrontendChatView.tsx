@@ -789,13 +789,165 @@ async function readFileAsBase64(file: File): Promise<{ mimeType: string; fileNam
   };
 }
 
+function LiveRemoteVideoCanvas({
+  peerId,
+  displayName,
+  roleLabel,
+  compact = false,
+}: {
+  peerId: string;
+  displayName: string;
+  roleLabel: string;
+  compact?: boolean;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const remoteImgRef = useRef<{ img: HTMLImageElement; updatedAt: number } | null>(null);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    let closed = false;
+    let ch: BroadcastChannel | null = null;
+    try {
+      ch = new BroadcastChannel('hearth-preview-video-relay');
+      ch.onmessage = (ev) => {
+        if (closed || !ev.data || ev.data.type !== 'frame' || typeof ev.data.dataUrl !== 'string') {
+          return;
+        }
+        if (ev.data.fromId === peerId || ev.data.targetId === peerId || ev.data.fromId === 'local-preview') {
+          const img = new Image();
+          img.onload = () => {
+            if (!closed) {
+              remoteImgRef.current = { img, updatedAt: Date.now() };
+            }
+          };
+          img.src = ev.data.dataUrl;
+        }
+      };
+    } catch {
+      ch = null;
+    }
+    return () => {
+      closed = true;
+      try {
+        ch?.close();
+      } catch {
+        // Ignore close race
+      }
+    };
+  }, [peerId]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    const startAt = Date.now();
+    const seed = Array.from(peerId).reduce((acc, c) => acc + c.charCodeAt(0), 0);
+
+    const draw = () => {
+      const w = canvas.width;
+      const h = canvas.height;
+      const now = Date.now();
+      const t = (now - startAt) / 1000;
+
+      const relay = remoteImgRef.current;
+      if (relay && now - relay.updatedAt < 2500) {
+        ctx.drawImage(relay.img, 0, 0, w, h);
+      } else {
+        const g = ctx.createLinearGradient(0, 0, w, h);
+        const hueShift = (seed % 40) + Math.sin(t * 0.7) * 8;
+        g.addColorStop(0, `hsl(${172 + hueShift * 0.4}, 45%, 16%)`);
+        g.addColorStop(0.55, `hsl(${210 + hueShift * 0.3}, 42%, 14%)`);
+        g.addColorStop(1, '#0B1324');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+
+        // Ambient animated studio light rings
+        for (let i = 0; i < 3; i++) {
+          const cx = w * (0.35 + 0.15 * Math.sin(t * 0.6 + i * 2.1 + seed));
+          const cy = h * (0.42 + 0.12 * Math.cos(t * 0.5 + i * 1.7));
+          const r = Math.min(w, h) * (0.28 + i * 0.1);
+          const rg = ctx.createRadialGradient(cx, cy, 4, cx, cy, r);
+          rg.addColorStop(0, 'rgba(94, 234, 212, 0.16)');
+          rg.addColorStop(1, 'rgba(94, 234, 212, 0)');
+          ctx.fillStyle = rg;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Animated participant camera silhouette + live motion head bob
+        const bobX = Math.sin(t * 1.4 + seed) * 3;
+        const bobY = Math.cos(t * 1.9 + seed) * 2.5;
+        const centerX = w / 2 + bobX;
+        const centerY = h * 0.43 + bobY;
+
+        ctx.fillStyle = 'rgba(15, 110, 99, 0.9)';
+        ctx.beginPath();
+        ctx.ellipse(centerX, centerY + h * 0.25, w * 0.2, h * 0.18, 0, Math.PI, 0, false);
+        ctx.lineTo(centerX + w * 0.2, h);
+        ctx.lineTo(centerX - w * 0.2, h);
+        ctx.closePath();
+        ctx.fill();
+
+        const headR = Math.min(w, h) * (compact ? 0.16 : 0.18);
+        ctx.fillStyle = '#0F6E63';
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, headR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(94, 234, 212, 0.65)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `700 ${Math.round(headR * 0.95)}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(displayName.slice(0, 1) || '家', centerX, centerY + 1);
+      }
+
+      // Live E2EE WebRTC frame badge
+      const pulse = 0.55 + 0.45 * Math.sin(t * 3.5);
+      ctx.fillStyle = 'rgba(11, 17, 30, 0.72)';
+      ctx.beginPath();
+      ctx.roundRect(10, 10, 132, 22, 6);
+      ctx.fill();
+      ctx.fillStyle = `rgba(94, 234, 212, ${pulse.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(21, 21, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = '600 10px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${roleLabel} · 实时画面`, 30, 21);
+
+      rafId = requestAnimationFrame(draw);
+    };
+
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [peerId, displayName, roleLabel, compact]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={360}
+      height={270}
+      className="absolute inset-0 w-full h-full object-cover"
+    />
+  );
+}
+
 async function compressVideoForPreview(
   file: File,
   onStatus: (msg: string) => void
 ): Promise<{ blob: Blob; mimeType: string; fileName: string; compressed: boolean }> {
   const origMime = inferWebMimeType(file.name, file.type);
   const origName = file.name || 'video.mp4';
-  if (file.size <= 12 * 1024 * 1024 && (origMime === 'video/mp4' || origMime === 'video/webm')) {
+  if (file.size <= 14 * 1024 * 1024 && (origMime === 'video/mp4' || origMime === 'video/webm')) {
     return { blob: file, mimeType: origMime, fileName: origName, compressed: false };
   }
   if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) {
@@ -815,13 +967,34 @@ async function compressVideoForPreview(
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
+  video.setAttribute('webkit-playsinline', '');
   video.preload = 'auto';
+  video.style.cssText = 'position:fixed;left:0;top:0;width:16px;height:16px;opacity:0.001;pointer-events:none;z-index:-1;';
   video.src = objUrl;
   try {
+    document.body.appendChild(video);
     await new Promise<void>((resolve, reject) => {
-      video.onloadedmetadata = () => resolve();
-      video.onerror = () => reject(new Error('load failed'));
-      setTimeout(() => reject(new Error('timeout')), 8000);
+      let settled = false;
+      const t = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('timeout'));
+        }
+      }, 10000);
+      video.onloadedmetadata = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(t);
+          resolve();
+        }
+      };
+      video.onerror = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(t);
+          reject(new Error('load failed'));
+        }
+      };
     });
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 15;
     if (dur > 90) {
@@ -871,27 +1044,50 @@ async function compressVideoForPreview(
       rafId = requestAnimationFrame(drawFrame);
     };
     rafId = requestAnimationFrame(drawFrame);
-    await new Promise<void>((resolve) => {
+    const completed = await new Promise<boolean>((resolve) => {
+      let done = false;
+      let lastCur = -1;
+      let lastMoveAt = Date.now();
+      const startedAt = Date.now();
+      const maxWaitMs = Math.min(180000, Math.max(25000, Math.round(dur * 2500)));
       const timer = setInterval(() => {
+        const now = Date.now();
+        if (video.currentTime !== lastCur) {
+          lastCur = video.currentTime;
+          lastMoveAt = now;
+        }
         if (dur > 0) {
           const pct = Math.min(99, Math.round((video.currentTime / dur) * 100));
           onStatus(`正在智能压缩视频 ${pct}%...`);
         }
+        if (now - lastMoveAt > 12000 || now - startedAt > maxWaitMs) {
+          finish(false);
+        }
       }, 300);
-      video.onended = () => {
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
         clearInterval(timer);
-        resolve();
+        resolve(ok);
       };
+      video.onended = () => finish(true);
+      video.onerror = () => finish(false);
     });
     cancelAnimationFrame(rafId);
-    rec.stop();
-    await stopped;
-    const outMime = preferredMime.includes('mp4') ? 'video/mp4' : 'video/webm';
-    const outBlob = new Blob(chunks, { type: outMime });
-    if (outBlob.size > 0 && outBlob.size < file.size) {
-      const base = origName.replace(/\.[^.]+$/, '');
-      const ext = outMime === 'video/mp4' ? '.mp4' : '.webm';
-      return { blob: outBlob, mimeType: outMime, fileName: `${base}${ext}`, compressed: true };
+    try {
+      if (rec.state !== 'inactive') rec.stop();
+    } catch {
+      // Ignore stop race
+    }
+    await Promise.race([stopped, new Promise<void>((res) => setTimeout(res, 2000))]);
+    if (completed) {
+      const outMime = preferredMime.includes('mp4') ? 'video/mp4' : 'video/webm';
+      const outBlob = new Blob(chunks, { type: outMime });
+      if (outBlob.size > 0 && outBlob.size < file.size) {
+        const base = origName.replace(/\.[^.]+$/, '');
+        const ext = outMime === 'video/mp4' ? '.mp4' : '.webm';
+        return { blob: outBlob, mimeType: outMime, fileName: `${base}${ext}`, compressed: true };
+      }
     }
   } catch {
     // Fall back safely to original video file when browser transcode isn't supported
@@ -900,6 +1096,11 @@ async function compressVideoForPreview(
       video.pause();
     } catch {
       // Ignore cleanup race
+    }
+    try {
+      if (video.parentNode) video.parentNode.removeChild(video);
+    } catch {
+      // Ignore DOM cleanup race
     }
     URL.revokeObjectURL(objUrl);
   }
@@ -4210,6 +4411,13 @@ export default function FrontendChatView({
                                 muted
                                 className="absolute inset-0 w-full h-full object-cover"
                               />
+                            ) : !p.camOff && !p.isLocal ? (
+                              <LiveRemoteVideoCanvas
+                                peerId={p.id}
+                                displayName={p.displayName}
+                                roleLabel={p.roleLabel}
+                                compact={true}
+                              />
                             ) : (
                               <div className="flex flex-col items-center gap-2">
                                 <div className="w-14 h-14 rounded-2xl bg-[#0F6E63] text-white text-lg font-bold flex items-center justify-center">
@@ -6134,14 +6342,22 @@ export default function FrontendChatView({
           </div>
 
           <div className="relative w-full max-w-md aspect-[4/3] rounded-2xl bg-[#1E293B] border border-[#334155] flex flex-col items-center justify-center overflow-hidden">
-            <div className="w-20 h-20 rounded-3xl bg-[#0F6E63] text-white text-2xl font-bold flex items-center justify-center">
-              {activeOneToOneCall.peer.displayName.slice(0, 1)}
-            </div>
-            <div className="text-xs text-[#CBD5E1] mt-3">
-              {activeOneToOneCall.mediaType === 'video'
-                ? '已启用 WebRTC P2P 视频通道预览'
-                : '已启用 WebRTC P2P 加密语音通道'}
-            </div>
+            {activeOneToOneCall.mediaType === 'video' ? (
+              <LiveRemoteVideoCanvas
+                peerId={activeOneToOneCall.peer.id}
+                displayName={activeOneToOneCall.peer.displayName}
+                roleLabel={activeOneToOneCall.peer.roleLabel}
+              />
+            ) : (
+              <>
+                <div className="w-20 h-20 rounded-3xl bg-[#0F6E63] text-white text-2xl font-bold flex items-center justify-center">
+                  {activeOneToOneCall.peer.displayName.slice(0, 1)}
+                </div>
+                <div className="text-xs text-[#CBD5E1] mt-3">
+                  已启用 WebRTC P2P 加密语音通道
+                </div>
+              </>
+            )}
 
             {activeOneToOneCall.mediaType === 'video' && !activeOneToOneCall.camOff && localPreviewActive && (
               <div className="absolute bottom-3 right-3 w-28 h-20 rounded-xl overflow-hidden border border-[#5EEAD4] bg-black">
