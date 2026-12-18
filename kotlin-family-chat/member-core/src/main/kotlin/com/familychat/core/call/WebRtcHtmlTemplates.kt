@@ -8,10 +8,10 @@ internal const val WEBRTC_CALL_HTML = """
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; background:#090D16; overflow:hidden; }
-  #remote { position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:cover; background:transparent; z-index:2; transform:translateZ(0); }
-  #remote-fallback { position:absolute; inset:0; width:100%; height:100%; display:none; object-fit:cover; background:#090D16; z-index:4; }
-  #local { position:fixed; right:16px; top:128px; width:112px; height:158px; display:none; border-radius:14px; object-fit:cover; border:2px solid rgba(255,255,255,0.28); background:#1E293B; z-index:20; pointer-events:none; transform:scaleX(-1) translateZ(0); }
-  #relay-capture { position:fixed; left:0; top:0; width:64px; height:48px; opacity:0.002; pointer-events:none; z-index:0; }
+  #remote { position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:cover; background:transparent; z-index:2; opacity:1; }
+  #remote-fallback { position:absolute; inset:0; width:100%; height:100%; display:none; object-fit:cover; background:#090D16; z-index:3; }
+  #local { position:fixed; right:16px; top:128px; width:112px; height:158px; display:none; border-radius:14px; object-fit:cover; border:2px solid rgba(255,255,255,0.28); background:#1E293B; z-index:20; pointer-events:none; transform:scaleX(-1); }
+  #relay-capture { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0.01; pointer-events:none; z-index:15; }
 </style>
 </head>
 <body>
@@ -25,6 +25,7 @@ internal const val WEBRTC_CALL_HTML = """
   let localStream = null;
   let localMediaPromise = null;
   let remoteStream = null;
+  let remoteStreamVersion = 0;
   let pendingIce = [];
   let isCaller = false;
   let makingOffer = false;
@@ -40,7 +41,7 @@ internal const val WEBRTC_CALL_HTML = """
   let relayCaptureBusy = false;
   let lastRelayReceivedAt = 0;
   let peerSignaledAccepted = false;
-  let remoteFrameState = { count: 0, advancedAt: 0 };
+  let remoteFrameState = { count: 0, firstReadyAt: 0 };
 
   function reportStatus(msg) {
     try {
@@ -142,34 +143,38 @@ internal const val WEBRTC_CALL_HTML = """
 
   function isOneToOneNativeVideoActive() {
     const remoteEl = document.getElementById('remote');
-    if (!remoteEl || !pc) return false;
+    if (!remoteEl || !pc || !remoteStream) return false;
+    const hasLiveVideoTrack = remoteStream.getVideoTracks().some(t => t.readyState === 'live');
+    if (!hasLiveVideoTrack) return false;
     const iceOk = pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed';
-    if (!iceOk || remoteEl.videoWidth <= 0 || remoteEl.readyState < 2) return false;
+    if (!iceOk || remoteEl.videoWidth <= 0 || remoteEl.readyState < 2 || remoteEl.paused) return false;
+    const now = Date.now();
+    if (!remoteFrameState.firstReadyAt) {
+      remoteFrameState.firstReadyAt = now;
+    }
     const hasCounter = (typeof remoteEl.getVideoPlaybackQuality === 'function') || ('webkitDecodedFrameCount' in remoteEl);
     const cnt = readDecodedFrames(remoteEl);
-    const now = Date.now();
     if (cnt > remoteFrameState.count) {
       remoteFrameState.count = cnt;
-      remoteFrameState.advancedAt = now;
     }
-    if (!hasCounter) return !remoteEl.paused;
-    return remoteFrameState.count > 0 && (now - remoteFrameState.advancedAt < 3500);
+    if (!hasCounter) return true;
+    return remoteFrameState.count > 0 || (now - remoteFrameState.firstReadyAt < 2500);
   }
 
   function updateFallbackVisibility() {
     const remoteEl = document.getElementById('remote');
     const fbEl = document.getElementById('remote-fallback');
     if (!remoteEl || !fbEl) return;
+    const hasAnyTrack = Boolean(remoteStream && remoteStream.getTracks().length > 0);
     const nativeHasFrame = isOneToOneNativeVideoActive();
     const hasRecentRelay = (Date.now() - lastRelayReceivedAt < 5000) && Boolean(fbEl.getAttribute('src'));
+    remoteEl.style.display = hasAnyTrack ? 'block' : 'none';
+    remoteEl.style.opacity = '1';
     if (nativeHasFrame) {
-      remoteEl.style.opacity = '1';
       fbEl.style.display = 'none';
     } else if (hasRecentRelay) {
-      remoteEl.style.opacity = '0';
       fbEl.style.display = 'block';
     } else {
-      remoteEl.style.opacity = '1';
       fbEl.style.display = 'none';
     }
   }
@@ -188,8 +193,10 @@ internal const val WEBRTC_CALL_HTML = """
   function bindRemoteVideoElement() {
     const remoteEl = document.getElementById('remote');
     if (!remoteEl || !remoteStream) return;
-    if (remoteEl.srcObject !== remoteStream) {
-      remoteEl.srcObject = remoteStream;
+    const verStr = String(remoteStreamVersion);
+    if (!remoteEl.srcObject || remoteEl.dataset.streamVer !== verStr) {
+      remoteEl.srcObject = new MediaStream(remoteStream.getTracks());
+      remoteEl.dataset.streamVer = verStr;
     }
     remoteEl.onloadedmetadata = () => {
       playRemoteVideoSafely();
@@ -213,29 +220,41 @@ internal const val WEBRTC_CALL_HTML = """
       playRemoteVideoSafely();
     };
     playRemoteVideoSafely();
+    updateFallbackVisibility();
   }
 
   function attachRemoteTrack(track, streams) {
     if (!remoteStream) {
       remoteStream = new MediaStream();
     }
-    const addTrackIfMissing = (t) => {
+    let changed = false;
+    const addTrackReplacingKind = (t) => {
       if (!t) return;
+      remoteStream.getTracks().forEach(existing => {
+        if (existing.kind === t.kind && existing.id !== t.id) {
+          remoteStream.removeTrack(existing);
+          changed = true;
+        }
+      });
       if (!remoteStream.getTracks().some(existing => existing.id === t.id)) {
         remoteStream.addTrack(t);
+        changed = true;
       }
       t.onunmute = () => {
+        remoteStreamVersion++;
         bindRemoteVideoElement();
-        updateFallbackVisibility();
         if (t.kind === 'video') {
           reportStatus('已收到对方视频流，正在解码渲染...');
         }
       };
     };
     if (streams && streams[0]) {
-      streams[0].getTracks().forEach(addTrackIfMissing);
+      streams[0].getTracks().forEach(addTrackReplacingKind);
     }
-    addTrackIfMissing(track);
+    addTrackReplacingKind(track);
+    if (changed) {
+      remoteStreamVersion++;
+    }
     bindRemoteVideoElement();
     if (remoteStream.getVideoTracks().length > 0) {
       reportStatus('已接入对方音视频轨道');
@@ -251,7 +270,8 @@ internal const val WEBRTC_CALL_HTML = """
       syncLocalVideoPreview();
       const remoteEl = document.getElementById('remote');
       if (remoteEl && remoteStream && remoteStream.getTracks().length > 0) {
-        if (remoteEl.srcObject !== remoteStream) {
+        const verStr = String(remoteStreamVersion);
+        if (!remoteEl.srcObject || remoteEl.dataset.streamVer !== verStr) {
           bindRemoteVideoElement();
         } else if (remoteEl.paused) {
           playRemoteVideoSafely();
@@ -347,7 +367,7 @@ internal const val WEBRTC_CALL_HTML = """
     }
     relayImageCapture = null;
     relayCaptureBusy = false;
-    remoteFrameState = { count: 0, advancedAt: 0 };
+    remoteFrameState = { count: 0, firstReadyAt: 0 };
     const capEl = document.getElementById('relay-capture');
     if (capEl) capEl.srcObject = null;
   }
@@ -395,11 +415,12 @@ internal const val WEBRTC_CALL_HTML = """
           reportStatus('正在建立音视频 P2P 通道...');
         } else if (st === 'connected' || st === 'completed') {
           iceRestartAttempted = false;
+          remoteFrameState.firstReadyAt = 0;
+          bindRemoteVideoElement();
           const remoteEl = document.getElementById('remote');
           if (remoteEl && remoteEl.videoWidth > 0) {
             reportStatus('WebRTC P2P加密视频中 (' + remoteEl.videoWidth + 'x' + remoteEl.videoHeight + ')');
           } else if (remoteStream && remoteStream.getVideoTracks().length > 0) {
-            bindRemoteVideoElement();
             reportStatus('P2P已连通，正在等待首帧画面...');
           } else if (lastMediaType === 'video') {
             reportStatus('通话已连通，正在加载视频流...');
@@ -407,6 +428,7 @@ internal const val WEBRTC_CALL_HTML = """
             reportStatus('WebRTC 端到端加密语音通话中');
           }
         } else if (st === 'failed') {
+          updateFallbackVisibility();
           if (isCaller && !iceRestartAttempted) {
             iceRestartAttempted = true;
             reportStatus('P2P穿透受限，正尝试重连并启用加密中继...');
@@ -426,6 +448,8 @@ internal const val WEBRTC_CALL_HTML = """
           } else {
             reportStatus('P2P受限 · 已切加密WS中继画面');
           }
+        } else {
+          updateFallbackVisibility();
         }
       };
       created.onicecandidate = (e) => {
@@ -576,10 +600,10 @@ internal const val WEBRTC_CALL_HTML = """
     const localEl = document.getElementById('local');
     if (localEl) { localEl.srcObject = null; localEl.style.display = 'none'; }
     const remoteEl = document.getElementById('remote');
-    if (remoteEl) { remoteEl.srcObject = null; remoteEl.muted = false; }
+    if (remoteEl) { remoteEl.srcObject = null; remoteEl.muted = false; delete remoteEl.dataset.streamVer; }
     const fbEl = document.getElementById('remote-fallback');
     if (fbEl) { fbEl.removeAttribute('src'); fbEl.style.display = 'none'; }
-    pc = null; pcPromise = null; localStream = null; localMediaPromise = null; remoteStream = null; pendingIce = [];
+    pc = null; pcPromise = null; localStream = null; localMediaPromise = null; remoteStream = null; remoteStreamVersion = 0; pendingIce = [];
     isCaller = false; makingOffer = false; iceRestartAttempted = false;
     desiredMicMuted = false; desiredCamOff = false;
     callStartedAt = 0; lastRelayReceivedAt = 0; peerSignaledAccepted = false;
@@ -598,15 +622,15 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
 <style>
   * { box-sizing:border-box; }
   html, body { margin:0; padding:0; width:100%; height:100%; background:#0B111E; font-family:sans-serif; overflow:auto; }
-  #relay-capture { position:fixed; left:0; top:0; width:64px; height:48px; opacity:0.002; pointer-events:none; z-index:0; }
+  #relay-capture { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0.01; pointer-events:none; z-index:15; }
   #grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; padding:8px; width:100%; min-height:100%; align-content:start; }
   .tile { position:relative; background:#151F32; border:1px solid #24324D; border-radius:10px; overflow:hidden; aspect-ratio:4/3; }
-  .tile video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; background:transparent; z-index:1; transform:translateZ(0); }
-  .tile .fallback-img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:none; z-index:2; background:#151F32; }
-  .tile[data-tile-id="__local__"] video { transform:scaleX(-1) translateZ(0); }
-  .ph { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; color:#94A3B8; font-size:26px; font-weight:700; background:#151F32; z-index:3; }
+  .ph { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; color:#94A3B8; font-size:26px; font-weight:700; background:#151F32; z-index:0; }
   .ph-sub { font-size:11px; font-weight:500; color:#94A3B8; }
-  .lbl { position:absolute; left:6px; right:6px; bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:6px; color:#F8FAFC; font-size:11px; font-weight:600; text-shadow:0 1px 3px rgba(0,0,0,0.9); z-index:4; background:rgba(11,17,30,0.58); padding:3px 7px; border-radius:6px; }
+  .tile video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; background:transparent; z-index:2; opacity:1; }
+  .tile .fallback-img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:none; z-index:3; background:#151F32; }
+  .tile[data-tile-id="__local__"] video { transform:scaleX(-1); }
+  .lbl { position:absolute; left:6px; right:6px; bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:6px; color:#F8FAFC; font-size:11px; font-weight:600; text-shadow:0 1px 3px rgba(0,0,0,0.9); z-index:5; background:rgba(11,17,30,0.58); padding:3px 7px; border-radius:6px; }
 </style>
 </head>
 <body>
@@ -701,20 +725,24 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
   }
 
   function isMultiPeerNativeActive(peerId, v, entry) {
-    if (!v || !entry) return false;
+    if (!v || !entry || !entry.stream) return false;
+    const hasLiveTrack = entry.stream.getVideoTracks().some(t => t.readyState === 'live');
+    if (!hasLiveTrack) return false;
     const iceOk = entry.pc.iceConnectionState === 'connected' || entry.pc.iceConnectionState === 'completed';
-    if (!iceOk || v.videoWidth <= 0 || v.readyState < 2) return false;
+    if (!iceOk || v.videoWidth <= 0 || v.readyState < 2 || v.paused) return false;
+    const now = Date.now();
+    if (!entry.firstReadyAt) {
+      entry.firstReadyAt = now;
+    }
     const hasCounter = (typeof v.getVideoPlaybackQuality === 'function') || ('webkitDecodedFrameCount' in v);
     const cnt = readMultiDecodedFrames(v);
-    const now = Date.now();
-    const st = decodedFrameTracker.get(peerId) || { count: 0, advancedAt: 0 };
+    const st = decodedFrameTracker.get(peerId) || { count: 0 };
     if (cnt > st.count) {
       st.count = cnt;
-      st.advancedAt = now;
     }
     decodedFrameTracker.set(peerId, st);
-    if (!hasCounter) return !v.paused;
-    return st.count > 0 && (now - st.advancedAt < 3500);
+    if (!hasCounter) return true;
+    return st.count > 0 || (now - entry.firstReadyAt < 2500);
   }
 
   function startMultiRelayPump() {
@@ -734,9 +762,16 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         const now = Date.now();
         participants.forEach(p => {
           if (p.memberId === myId) return;
+          const existing = peers.get(p.memberId);
           const seenAt = peerFirstSeenAt.get(p.memberId) || now;
-          if (!peers.has(p.memberId) && (now - seenAt > 1800)) {
-            initiateOfferToPeer(p.memberId, p.joinedAt || 0);
+          const shouldRecover = existing &&
+            myId > p.memberId &&
+            !existing.recoverySent &&
+            (now - existing.joinedAt > 2400) &&
+            existing.pc.signalingState === 'stable' &&
+            !existing.pc.remoteDescription;
+          if ((!existing && myId > p.memberId && (now - seenAt > 2400)) || shouldRecover) {
+            initiateOfferToPeer(p.memberId, p.joinedAt || 0, shouldRecover);
           }
         });
       }, 800);
@@ -830,7 +865,15 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
   }
 
   function createPeer(peerId, serverJoinedAt) {
-    if (peers.has(peerId)) return peers.get(peerId);
+    if (peers.has(peerId)) {
+      const cur = peers.get(peerId);
+      if (cur && cur.pc.connectionState !== 'closed' && cur.pc.signalingState !== 'closed') {
+        return cur;
+      }
+      try { cur.pc.close(); } catch (e) {}
+      peers.delete(peerId);
+      decodedFrameTracker.delete(peerId);
+    }
     const pc = new RTCPeerConnection({
       iceServers: [
         { urls: 'stun:stun.cloudflare.com:3478' },
@@ -847,6 +890,9 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       pc,
       pendingIce: earlyIce.slice(),
       stream: new MediaStream(),
+      streamVersion: 0,
+      firstReadyAt: 0,
+      recoverySent: false,
       makingOffer: false,
       iceRestartAttempted: false,
       connText: '连接中...',
@@ -869,19 +915,31 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       try { pc.addTransceiver('video', { direction: 'recvonly' }); } catch (e) {}
     }
     pc.ontrack = (e) => {
-      const addTrack = (t) => {
+      let changed = false;
+      const addTrackReplacingKind = (t) => {
         if (!t) return;
+        entry.stream.getTracks().forEach(ex => {
+          if (ex.kind === t.kind && ex.id !== t.id) {
+            entry.stream.removeTrack(ex);
+            changed = true;
+          }
+        });
         if (!entry.stream.getTracks().some(ex => ex.id === t.id)) {
           entry.stream.addTrack(t);
+          changed = true;
         }
         t.onunmute = () => {
+          entry.streamVersion++;
           renderGrid();
         };
       };
       if (e.streams && e.streams[0]) {
-        e.streams[0].getTracks().forEach(addTrack);
+        e.streams[0].getTracks().forEach(addTrackReplacingKind);
       }
-      addTrack(e.track);
+      addTrackReplacingKind(e.track);
+      if (changed) {
+        entry.streamVersion++;
+      }
       renderGrid();
     };
     pc.oniceconnectionstatechange = async () => {
@@ -890,6 +948,7 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         entry.connText = '连接中...';
       } else if (st === 'connected' || st === 'completed') {
         entry.iceRestartAttempted = false;
+        entry.firstReadyAt = 0;
         entry.connText = 'P2P连通';
       } else if (st === 'failed') {
         if (myId && myId < peerId && !entry.iceRestartAttempted) {
@@ -925,11 +984,17 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
     return entry;
   }
 
-  function initiateOfferToPeer(peerId, serverJoinedAt) {
+  function initiateOfferToPeer(peerId, serverJoinedAt, isRecovery) {
     syncQueue = syncQueue.then(async () => {
-      if (!myId || peerId === myId || peers.has(peerId)) return;
+      if (!myId || peerId === myId) return;
       await ensureLocalStream();
-      const entry = createPeer(peerId, serverJoinedAt);
+      const existing = peers.get(peerId);
+      if (existing && !isRecovery) return;
+      const entry = existing || createPeer(peerId, serverJoinedAt);
+      if (isRecovery) {
+        if (entry.recoverySent || entry.pc.remoteDescription || entry.makingOffer || entry.pc.signalingState !== 'stable') return;
+        entry.recoverySent = true;
+      }
       if (entry.makingOffer || entry.pc.signalingState !== 'stable') return;
       try {
         entry.makingOffer = true;
@@ -963,6 +1028,15 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       tile.className = 'tile';
       tile.dataset.tileId = tileId;
 
+      const ph = document.createElement('div');
+      ph.className = 'ph';
+      const phChar = document.createElement('div');
+      phChar.className = 'ph-char';
+      const phSub = document.createElement('div');
+      phSub.className = 'ph-sub';
+      ph.appendChild(phChar);
+      ph.appendChild(phSub);
+
       const v = document.createElement('video');
       v.autoplay = true;
       v.playsInline = true;
@@ -976,15 +1050,6 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       fbImg.className = 'fallback-img';
       fbImg.alt = '';
 
-      const ph = document.createElement('div');
-      ph.className = 'ph';
-      const phChar = document.createElement('div');
-      phChar.className = 'ph-char';
-      const phSub = document.createElement('div');
-      phSub.className = 'ph-sub';
-      ph.appendChild(phChar);
-      ph.appendChild(phSub);
-
       const lbl = document.createElement('div');
       lbl.className = 'lbl';
       const nameSpan = document.createElement('span');
@@ -994,9 +1059,9 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       lbl.appendChild(nameSpan);
       lbl.appendChild(stateSpan);
 
+      tile.appendChild(ph);
       tile.appendChild(v);
       tile.appendChild(fbImg);
-      tile.appendChild(ph);
       tile.appendChild(lbl);
       grid.appendChild(tile);
     }
@@ -1017,7 +1082,8 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       localV.srcObject = localStream;
       localV.play().catch(() => {});
     }
-    localV.style.opacity = localHasVideo ? '1' : '0';
+    localV.style.display = localHasVideo ? 'block' : 'none';
+    localV.style.opacity = '1';
     localPh.style.display = localHasVideo ? 'none' : 'flex';
     localPh.querySelector('.ph-char').textContent = (myName || '我').slice(0, 1);
     localPh.querySelector('.ph-sub').textContent = desiredCamOff ? '摄像头已关' : (localStream ? '语音接入中' : '等待本地采集');
@@ -1040,20 +1106,28 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         !p.camOff
       );
       const hasAnyTrack = Boolean(entry && entry.stream && entry.stream.getTracks().length > 0);
-      if (entry && entry.stream && hasAnyTrack && v.srcObject !== entry.stream) {
-        v.srcObject = entry.stream;
-        playTileVideo(v);
+      if (entry && entry.stream && hasAnyTrack) {
+        const verStr = String(entry.streamVersion || 0);
+        if (!v.srcObject || v.dataset.streamVer !== verStr) {
+          v.srcObject = new MediaStream(entry.stream.getTracks());
+          v.dataset.streamVer = verStr;
+          playTileVideo(v);
+        }
       }
-      const hasNativeRendered = isMultiPeerNativeActive(p.memberId, v, entry);
+      const hasNativeRendered = !p.camOff && isMultiPeerNativeActive(p.memberId, v, entry);
       const fbRec = fallbackFramesByPeer.get(p.memberId);
       const hasFreshFallback = Boolean(!p.camOff && fbRec && fbRec.src && (Date.now() - fbRec.at < 5000));
+      if (fbRec && Date.now() - fbRec.at >= 5000) {
+        fallbackFramesByPeer.delete(p.memberId);
+      }
+      v.style.display = hasLiveTrack ? 'block' : 'none';
+      v.style.opacity = '1';
       if (hasFreshFallback && !hasNativeRendered) {
         if (fbImg.src !== fbRec.src) fbImg.src = fbRec.src;
         fbImg.style.display = 'block';
       } else {
         fbImg.style.display = 'none';
       }
-      v.style.opacity = hasNativeRendered ? '1' : '0';
       ph.style.display = (hasNativeRendered || hasFreshFallback) ? 'none' : 'flex';
       ph.querySelector('.ph-char').textContent = (p.displayName || '家').slice(0, 1);
       ph.querySelector('.ph-sub').textContent = p.camOff
@@ -1061,7 +1135,7 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
         : (entry && entry.connText ? entry.connText : '等待对方画面...');
 
       tile.querySelector('.lbl-name').textContent = p.displayName || '家人';
-      const stateParts = [p.micMuted ? '静音' : '麦开'];
+      const stateParts = [p.micMuted ? '静音' : '在线'];
       if (hasNativeRendered) stateParts.push('P2P高清');
       else if (hasFreshFallback) stateParts.push('WS中继');
       else if (entry && entry.connText) stateParts.push(entry.connText);
@@ -1102,9 +1176,11 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
       for (const [pid, entry] of peers.entries()) {
         const activePeer = activeById.get(pid);
         const sessionReset = Boolean(activePeer && activePeer.joinedAt && entry.serverJoinedAt && activePeer.joinedAt !== entry.serverJoinedAt);
-        if (!activePeer || sessionReset) {
+        const closedDead = entry.pc.connectionState === 'closed' || entry.pc.signalingState === 'closed';
+        if (!activePeer || sessionReset || closedDead) {
           try { entry.pc.close(); } catch (e) {}
           peers.delete(pid);
+          decodedFrameTracker.delete(pid);
           earlyIceByPeer.delete(pid);
           if (!activePeer) {
             peerFirstSeenAt.delete(pid);
@@ -1167,13 +1243,16 @@ internal const val MULTI_PARTY_VIDEO_HTML = """
     }).catch(() => {});
   };
 
-  window.hearthRoomAnswer = async function(peerId, sdp) {
-    try {
-      const entry = peers.get(peerId);
-      if (!entry || entry.pc.signalingState !== 'have-local-offer') return;
-      await entry.pc.setRemoteDescription({ type: 'answer', sdp: sdp });
-      await flushEntryIce(entry);
-    } catch (e) {}
+  window.hearthRoomAnswer = function(peerId, sdp) {
+    syncQueue = syncQueue.then(async () => {
+      try {
+        const entry = peers.get(peerId);
+        if (!entry || entry.pc.signalingState !== 'have-local-offer') return;
+        await entry.pc.setRemoteDescription({ type: 'answer', sdp: sdp });
+        await flushEntryIce(entry);
+        renderGrid();
+      } catch (e) {}
+    }).catch(() => {});
   };
 
   window.hearthRoomIce = async function(peerId, raw) {

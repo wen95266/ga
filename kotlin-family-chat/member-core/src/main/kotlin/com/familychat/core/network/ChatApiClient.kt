@@ -59,6 +59,8 @@ import io.ktor.websocket.readText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -147,6 +149,7 @@ class ChatApiClient {
 
     @Volatile
     private var wsSession: DefaultWebSocketSession? = null
+    private val wsSendMutex = Mutex()
 
     fun close() {
         runCatching { restClient.close() }
@@ -699,7 +702,18 @@ class ChatApiClient {
     suspend fun sendWsFrame(frame: WsClientFrame): Result<Unit> = runCatching {
         val session = wsSession ?: error("WebSocket 尚未连接")
         val encoded = json.encodeToString<WsClientFrame>(frame)
-        session.send(Frame.Text(encoded))
+        if (frame is WsClientFrame.CallMediaFrame) {
+            if (!wsSendMutex.tryLock()) return@runCatching
+            try {
+                session.send(Frame.Text(encoded))
+            } finally {
+                wsSendMutex.unlock()
+            }
+        } else {
+            wsSendMutex.withLock {
+                session.send(Frame.Text(encoded))
+            }
+        }
     }
 
     suspend fun sendEncryptedMessage(frame: WsClientFrame.SendMessage): Result<Unit> = sendWsFrame(frame)

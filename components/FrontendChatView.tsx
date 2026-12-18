@@ -794,14 +794,21 @@ function LiveRemoteVideoCanvas({
   displayName,
   roleLabel,
   compact = false,
+  getSelfInstanceId,
 }: {
   peerId: string;
   displayName: string;
   roleLabel: string;
   compact?: boolean;
+  getSelfInstanceId?: () => string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const remoteImgRef = useRef<{ img: HTMLImageElement; updatedAt: number } | null>(null);
+  const getSelfIdRef = useRef(getSelfInstanceId);
+
+  useEffect(() => {
+    getSelfIdRef.current = getSelfInstanceId;
+  }, [getSelfInstanceId]);
 
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
@@ -811,6 +818,10 @@ function LiveRemoteVideoCanvas({
       ch = new BroadcastChannel('hearth-preview-video-relay');
       ch.onmessage = (ev) => {
         if (closed || !ev.data || ev.data.type !== 'frame' || typeof ev.data.dataUrl !== 'string') {
+          return;
+        }
+        const selfId = getSelfIdRef.current?.() ?? '';
+        if (selfId && ev.data.instanceId === selfId) {
           return;
         }
         if (ev.data.fromId === peerId || ev.data.targetId === peerId || ev.data.fromId === 'local-preview') {
@@ -1351,6 +1362,7 @@ export default function FrontendChatView({
   const [videoDurationSeconds, setVideoDurationSeconds] = useState(0);
   const [localCameraError, setLocalCameraError] = useState<string | null>(null);
   const [localPreviewActive, setLocalPreviewActive] = useState(false);
+  const previewInstanceIdRef = useRef('');
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const localCamStreamRef = useRef<MediaStream | null>(null);
 
@@ -1478,6 +1490,45 @@ export default function FrontendChatView({
       el.play().catch(() => undefined);
     }
   }, [localPreviewActive, inVideoRoom, myVideoCamOff, effectiveMemberTab, activeOneToOneCall]);
+
+  useEffect(() => {
+    if (!previewInstanceIdRef.current) {
+      previewInstanceIdRef.current = `inst-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    if (!localPreviewActive || typeof BroadcastChannel === 'undefined') return;
+    let ch: BroadcastChannel | null = null;
+    let canvas: HTMLCanvasElement | null = null;
+    try {
+      ch = new BroadcastChannel('hearth-preview-video-relay');
+      canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 240;
+    } catch {
+      return;
+    }
+    const timer = setInterval(() => {
+      const videoEl = localVideoRef.current;
+      if (!ch || !canvas || !videoEl || videoEl.videoWidth <= 0 || videoEl.readyState < 2) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(videoEl, 0, 0, 320, 240);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.5);
+      ch.postMessage({
+        type: 'frame',
+        instanceId: previewInstanceIdRef.current,
+        fromId: currentUser?.id || 'local-preview',
+        dataUrl,
+      });
+    }, 220);
+    return () => {
+      clearInterval(timer);
+      try {
+        ch?.close();
+      } catch {
+        // Ignore close race
+      }
+    };
+  }, [localPreviewActive, currentUser?.id]);
 
   useEffect(() => {
     if (!isRecording) return;
@@ -4417,6 +4468,7 @@ export default function FrontendChatView({
                                 displayName={p.displayName}
                                 roleLabel={p.roleLabel}
                                 compact={true}
+                                getSelfInstanceId={() => previewInstanceIdRef.current}
                               />
                             ) : (
                               <div className="flex flex-col items-center gap-2">
@@ -6347,6 +6399,7 @@ export default function FrontendChatView({
                 peerId={activeOneToOneCall.peer.id}
                 displayName={activeOneToOneCall.peer.displayName}
                 roleLabel={activeOneToOneCall.peer.roleLabel}
+                getSelfInstanceId={() => previewInstanceIdRef.current}
               />
             ) : (
               <>

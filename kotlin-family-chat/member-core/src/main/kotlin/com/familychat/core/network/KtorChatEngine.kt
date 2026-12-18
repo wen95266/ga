@@ -106,7 +106,10 @@ class KtorChatEngine(
     private var engine: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
     internal var aiScope: CoroutineScope? = null
     private var aiChannel: Channel<ChannelAiTask>? = null
+    private data class OutboundWsPayload(val text: String, val isEphemeralMedia: Boolean = false)
+
     internal val connections = ConcurrentHashMap<String, MutableSet<DefaultWebSocketSession>>()
+    private val sessionOutboundChannels = ConcurrentHashMap<DefaultWebSocketSession, Channel<OutboundWsPayload>>()
     private val busyMediaSessions = ConcurrentHashMap.newKeySet<DefaultWebSocketSession>()
     private val pendingDistributedByMemberId = ConcurrentHashMap<String, MutableList<MessageDto>>()
     private val distributedAiContextBuffer = ConcurrentHashMap<String, MutableList<MessageDto>>()
@@ -290,6 +293,25 @@ class KtorChatEngine(
                             return@webSocket
                         }
 
+                        val outboundChannel = Channel<OutboundWsPayload>(capacity = 256)
+                        sessionOutboundChannels[this] = outboundChannel
+                        val writerJob = launch {
+                            for (payload in outboundChannel) {
+                                val sent = runCatching {
+                                    withTimeoutOrNull(2500L) {
+                                        send(Frame.Text(payload.text))
+                                        true
+                                    }
+                                }.getOrNull()
+                                if (payload.isEphemeralMedia) {
+                                    busyMediaSessions.remove(this@webSocket)
+                                }
+                                if (sent != true) {
+                                    break
+                                }
+                            }
+                        }
+
                         connections.computeIfAbsent(member.id) { ConcurrentHashMap.newKeySet() }.add(this)
                         _onlineMemberIds.value = connections.keys.toSet()
                         broadcastPresence()
@@ -313,6 +335,9 @@ class KtorChatEngine(
                             }
                         } finally {
                             busyMediaSessions.remove(this)
+                            sessionOutboundChannels.remove(this)
+                            outboundChannel.close()
+                            writerJob.cancel()
                             connections[member.id]?.remove(this)
                             if (connections[member.id]?.isEmpty() == true) {
                                 connections.remove(member.id)
@@ -346,6 +371,8 @@ class KtorChatEngine(
         aiChannel = null
         aiScope?.cancel()
         aiScope = null
+        sessionOutboundChannels.values.forEach { it.close() }
+        sessionOutboundChannels.clear()
         connections.clear()
         busyMediaSessions.clear()
         pendingDistributedByMemberId.clear()
@@ -367,6 +394,7 @@ class KtorChatEngine(
         val sessions = connections.remove(memberId)
         sessions?.forEach { session ->
             busyMediaSessions.remove(session)
+            sessionOutboundChannels.remove(session)?.close()
             runCatching {
                 session.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Session invalidated"))
             }
@@ -1125,7 +1153,6 @@ class KtorChatEngine(
         targetMemberId: String,
         frame: WsServerFrame.CallMediaFrame
     ) {
-        val scope = aiScope ?: return
         val targets: List<DefaultWebSocketSession> = if (targetMemberId.isNotBlank()) {
             connections[targetMemberId]?.toList().orEmpty()
         } else if (callId == "family-video-room") {
@@ -1139,16 +1166,11 @@ class KtorChatEngine(
         if (targets.isEmpty()) return
         val encoded = json.encodeToString<WsServerFrame>(frame)
         targets.forEach { session ->
+            val ch = sessionOutboundChannels[session] ?: return@forEach
             if (!busyMediaSessions.add(session)) return@forEach
-            scope.launch {
-                try {
-                    withTimeoutOrNull(500L) {
-                        session.send(Frame.Text(encoded))
-                    }
-                } catch (_: Throwable) {
-                } finally {
-                    busyMediaSessions.remove(session)
-                }
+            val queued = ch.trySend(OutboundWsPayload(encoded, isEphemeralMedia = true))
+            if (!queued.isSuccess) {
+                busyMediaSessions.remove(session)
             }
         }
     }
@@ -1509,13 +1531,16 @@ class KtorChatEngine(
         timeoutMs: Long = 1800L
     ) {
         if (targets.isEmpty()) return
-        val scope = aiScope
-        if (scope != null) {
-            targets.forEach { session ->
-                scope.launch {
+        targets.forEach { session ->
+            val ch = sessionOutboundChannels[session]
+            if (ch != null) {
+                val res = ch.trySend(OutboundWsPayload(encoded, isEphemeralMedia = false))
+                if (res.isClosed) {
+                    removeStaleSession(session)
+                } else if (!res.isSuccess) {
                     val sent = runCatching {
                         withTimeoutOrNull(timeoutMs) {
-                            session.send(Frame.Text(encoded))
+                            ch.send(OutboundWsPayload(encoded, isEphemeralMedia = false))
                             true
                         }
                     }.getOrNull()
@@ -1523,29 +1548,32 @@ class KtorChatEngine(
                         removeStaleSession(session)
                     }
                 }
-            }
-        } else {
-            targets.forEach { session ->
-                val sent = runCatching {
-                    withTimeoutOrNull(timeoutMs) {
-                        session.send(Frame.Text(encoded))
-                        true
-                    }
-                }.getOrNull()
-                if (sent != true) {
-                    removeStaleSession(session)
-                }
+            } else {
+                removeStaleSession(session)
             }
         }
     }
 
     private fun removeStaleSession(session: DefaultWebSocketSession) {
+        busyMediaSessions.remove(session)
+        sessionOutboundChannels.remove(session)?.close()
         connections.forEach { (_, list) -> list.remove(session) }
     }
 
     private suspend fun sendToSession(session: DefaultWebSocketSession, frame: WsServerFrame) {
         val encoded = json.encodeToString<WsServerFrame>(frame)
-        runCatching { withTimeoutOrNull(2500L) { session.send(Frame.Text(encoded)) } }
+        val ch = sessionOutboundChannels[session]
+        if (ch != null) {
+            if (!ch.trySend(OutboundWsPayload(encoded, isEphemeralMedia = false)).isSuccess) {
+                runCatching {
+                    withTimeoutOrNull(2500L) {
+                        ch.send(OutboundWsPayload(encoded, isEphemeralMedia = false))
+                    }
+                }
+            }
+        } else {
+            runCatching { withTimeoutOrNull(2500L) { session.send(Frame.Text(encoded)) } }
+        }
     }
 
     suspend fun exportMetadataSnapshot(): AdminMetadataSnapshot {

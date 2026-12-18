@@ -60,6 +60,7 @@ fun MultiPartyVideoRoomStage(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
     var stageNotified by remember { mutableStateOf(false) }
+    var collectorAttached by remember { mutableStateOf(false) }
     var mediaError by remember(myMemberId) { mutableStateOf<String?>(null) }
     val pendingJsQueue = remember { mutableListOf<String>() }
 
@@ -90,9 +91,9 @@ fun MultiPartyVideoRoomStage(
         }
     }
 
-    LaunchedEffect(pageLoaded, webViewRef) {
+    LaunchedEffect(pageLoaded, webViewRef, collectorAttached) {
         val wv = webViewRef ?: return@LaunchedEffect
-        if (!pageLoaded) return@LaunchedEffect
+        if (!pageLoaded || !collectorAttached) return@LaunchedEffect
         flushRoomJs(wv)
         if (!stageNotified) {
             stageNotified = true
@@ -138,6 +139,7 @@ fun MultiPartyVideoRoomStage(
     }
 
     LaunchedEffect(signalEvents) {
+        collectorAttached = true
         signalEvents.collect { evt ->
             when (evt) {
                 is CallSignalEvent.RemoteOffer -> if (evt.callId == "family-video-room") {
@@ -208,7 +210,7 @@ fun MultiPartyVideoRoomStage(
             factory = { ctx ->
                 WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.parseColor("#0B111E"))
-                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    setLayerType(View.LAYER_TYPE_NONE, null)
                     settings.javaScriptEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.domStorageEnabled = true

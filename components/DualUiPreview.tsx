@@ -1,24 +1,54 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useEffect, useState } from 'react';
 import { Code2, Globe, Smartphone } from 'lucide-react';
-import FrontendChatView, {
-  type AdminRole,
-  type AuthorizedPhoneEntry,
-  type AvailableBackendTarget,
-  type ChatMessage,
-  type ChatRoom,
-  type FamilyMember,
-  type IssuedHc2Code,
-  type PasscodePreset,
-  type ProbeServerResult,
-  type SavedFrontendAccount,
-  type ServerState,
-  type TailscaleDevice,
-  type VideoRoomParticipant,
+import type {
+  AdminRole,
+  AuthorizedPhoneEntry,
+  AvailableBackendTarget,
+  ChatMessage,
+  ChatRoom,
+  FamilyMember,
+  IssuedHc2Code,
+  PasscodePreset,
+  ProbeServerResult,
+  SavedFrontendAccount,
+  ServerState,
+  TailscaleDevice,
+  VideoRoomParticipant,
 } from './FrontendChatView';
-import BackendServerView, { type ConsoleAdminState } from './BackendServerView';
-import ProjectSourceExplorer from './ProjectSourceExplorer';
+import type { ConsoleAdminState } from './BackendServerView';
+
+const FrontendChatView = dynamic(() => import('./FrontendChatView'), {
+  loading: () => (
+    <div className="max-w-4xl mx-auto my-8 px-4">
+      <div className="bg-white border border-[#E1E5E0] rounded-2xl p-6 text-sm text-[#5D6660] text-center">
+        正在加载家庭聊天预览界面...
+      </div>
+    </div>
+  ),
+});
+
+const BackendServerView = dynamic(() => import('./BackendServerView'), {
+  loading: () => (
+    <div className="max-w-5xl mx-auto my-8 px-4">
+      <div className="bg-white border border-[#E1E5E0] rounded-2xl p-6 text-sm text-[#5D6660] text-center">
+        正在加载自建主节点管理控制台...
+      </div>
+    </div>
+  ),
+});
+
+const ProjectSourceExplorer = dynamic(() => import('./ProjectSourceExplorer'), {
+  loading: () => (
+    <div className="max-w-6xl mx-auto my-8 px-4">
+      <div className="bg-white border border-[#E1E5E0] rounded-2xl p-6 text-sm text-[#5D6660] text-center">
+        正在加载工程源码浏览器...
+      </div>
+    </div>
+  ),
+});
 
 type ActiveInterface = 'frontend' | 'safari' | 'source';
 
@@ -2153,7 +2183,7 @@ export default function DualUiPreview() {
     return { ok: true };
   };
 
-  const backendConsoleNode = (
+  const backendConsoleNode = selfHostedConsoleOpen ? (
     <BackendServerView
       key={activeBackendFamily.key}
       embedded={true}
@@ -2697,7 +2727,7 @@ export default function DualUiPreview() {
       }}
       onCopyToClipboard={setCopiedText}
     />
-  );
+  ) : null;
 
   const safariFam = families[0];
   const safariFallbackDomains = mergeUniqueDomains(

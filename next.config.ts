@@ -55,6 +55,9 @@ export default function createNextConfig(phase: string): NextConfig {
           ignored: /.*/,
         };
       }
+      if (config.output) {
+        config.output.chunkLoadTimeout = 300000;
+      }
       return config;
     },
   };

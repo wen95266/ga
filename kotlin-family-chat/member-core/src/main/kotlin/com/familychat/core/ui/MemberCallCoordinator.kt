@@ -23,9 +23,10 @@ internal class MemberCallCoordinator(
     private val callSignalLock = Any()
     private var readyOneToOneCallId: String? = null
     private var pendingIncomingAccept: WsServerFrame.CallAccept? = null
-    private var pendingIncomingOffer: WsServerFrame.CallOffer? = null
+    private val pendingIncomingOffers = mutableListOf<WsServerFrame.CallOffer>()
     private var pendingIncomingAnswer: WsServerFrame.CallAnswer? = null
     private val pendingIncomingIce = mutableListOf<WsServerFrame.CallIce>()
+    private var pendingIncomingMediaFrame: WsServerFrame.CallMediaFrame? = null
     private var videoRoomStageReady = false
     private val pendingVideoRoomSignals = mutableListOf<CallSignalEvent>()
 
@@ -59,10 +60,11 @@ internal class MemberCallCoordinator(
                     readyOneToOneCallId = null
                     pendingIncomingAccept = null
                     pendingIncomingAnswer = null
-                    if (pendingIncomingOffer?.callId != frame.callId) {
-                        pendingIncomingOffer = null
-                    }
+                    pendingIncomingOffers.removeAll { it.callId != frame.callId }
                     pendingIncomingIce.removeAll { it.callId != frame.callId }
+                    if (pendingIncomingMediaFrame?.callId != frame.callId) {
+                        pendingIncomingMediaFrame = null
+                    }
                 }
                 uiState.update {
                     it.copy(
@@ -109,11 +111,18 @@ internal class MemberCallCoordinator(
                     if (stageReadyNow) {
                         callSignals.emit(event)
                     }
-                } else if (curCall != null && curCall.callId == frame.callId && curCall.accepted) {
-                    callSignals.emit(event)
                 } else {
-                    synchronized(callSignalLock) {
-                        pendingIncomingOffer = frame
+                    val stageReadyNow = synchronized(callSignalLock) {
+                        if (curCall != null && curCall.callId == frame.callId && readyOneToOneCallId == frame.callId) {
+                            true
+                        } else {
+                            if (pendingIncomingOffers.size >= 16) pendingIncomingOffers.removeAt(0)
+                            pendingIncomingOffers += frame
+                            false
+                        }
+                    }
+                    if (stageReadyNow) {
+                        callSignals.emit(event)
                     }
                 }
             }
@@ -163,12 +172,18 @@ internal class MemberCallCoordinator(
                     if (stageReadyNow) {
                         callSignals.emit(event)
                     }
-                } else if (curCall != null && curCall.callId == frame.callId && curCall.accepted) {
-                    callSignals.emit(event)
                 } else {
-                    synchronized(callSignalLock) {
-                        if (pendingIncomingIce.size >= 128) pendingIncomingIce.removeAt(0)
-                        pendingIncomingIce += frame
+                    val stageReadyNow = synchronized(callSignalLock) {
+                        if (curCall != null && curCall.callId == frame.callId && readyOneToOneCallId == frame.callId) {
+                            true
+                        } else {
+                            if (pendingIncomingIce.size >= 128) pendingIncomingIce.removeAt(0)
+                            pendingIncomingIce += frame
+                            false
+                        }
+                    }
+                    if (stageReadyNow) {
+                        callSignals.emit(event)
                     }
                 }
             }
@@ -177,21 +192,37 @@ internal class MemberCallCoordinator(
                 val event = CallSignalEvent.RemoteMediaFrame(frame.callId, frame.fromMemberId, frame.kind, frame.payload)
                 if (frame.callId == "family-video-room") {
                     val stageReadyNow = synchronized(callSignalLock) {
-                        if (videoRoomStageReady) true else false
+                        videoRoomStageReady
                     }
                     if (stageReadyNow) {
                         callSignals.emit(event)
                     }
-                } else if (curCall != null && curCall.callId == frame.callId && curCall.accepted) {
-                    callSignals.emit(event)
+                } else {
+                    val stageReadyNow = synchronized(callSignalLock) {
+                        if (curCall != null && curCall.callId == frame.callId && readyOneToOneCallId == frame.callId) {
+                            true
+                        } else {
+                            if (curCall != null && curCall.callId == frame.callId) {
+                                pendingIncomingMediaFrame = frame
+                            }
+                            false
+                        }
+                    }
+                    if (stageReadyNow) {
+                        callSignals.emit(event)
+                    }
                 }
             }
             is WsServerFrame.CallHangup -> {
                 callSignals.emit(CallSignalEvent.RemoteHangup(frame.callId, frame.fromMemberId))
                 if (uiState.value.activeCall?.callId == frame.callId) {
                     synchronized(callSignalLock) {
-                        pendingIncomingOffer = null
+                        readyOneToOneCallId = null
+                        pendingIncomingAccept = null
+                        pendingIncomingOffers.clear()
+                        pendingIncomingAnswer = null
                         pendingIncomingIce.clear()
+                        pendingIncomingMediaFrame = null
                     }
                     val reasonText = if (frame.reason == "offline") {
                         "对方当前不在线或尚未连入实时通道"
@@ -214,9 +245,10 @@ internal class MemberCallCoordinator(
         synchronized(callSignalLock) {
             readyOneToOneCallId = null
             pendingIncomingAccept = null
-            pendingIncomingOffer = null
+            pendingIncomingOffers.clear()
             pendingIncomingAnswer = null
             pendingIncomingIce.clear()
+            pendingIncomingMediaFrame = null
         }
         uiState.update {
             it.copy(
@@ -247,24 +279,27 @@ internal class MemberCallCoordinator(
         if (!cur.accepted || cur.callId != callId) return
         scope.launch {
             val acceptToEmit: WsServerFrame.CallAccept?
-            val offerToEmit: WsServerFrame.CallOffer?
+            val offersToEmit: List<WsServerFrame.CallOffer>
             val answerToEmit: WsServerFrame.CallAnswer?
             val iceToEmit: List<WsServerFrame.CallIce>
+            val mediaToEmit: WsServerFrame.CallMediaFrame?
             synchronized(callSignalLock) {
                 readyOneToOneCallId = callId
                 acceptToEmit = pendingIncomingAccept?.takeIf { it.callId == callId }
                 if (acceptToEmit != null) pendingIncomingAccept = null
-                offerToEmit = pendingIncomingOffer?.takeIf { it.callId == callId }
-                if (offerToEmit != null) pendingIncomingOffer = null
+                offersToEmit = pendingIncomingOffers.filter { it.callId == callId }
+                pendingIncomingOffers.removeAll { it.callId == callId }
                 answerToEmit = pendingIncomingAnswer?.takeIf { it.callId == callId }
                 if (answerToEmit != null) pendingIncomingAnswer = null
                 iceToEmit = pendingIncomingIce.filter { it.callId == callId }
                 pendingIncomingIce.removeAll { it.callId == callId }
+                mediaToEmit = pendingIncomingMediaFrame?.takeIf { it.callId == callId }
+                if (mediaToEmit != null) pendingIncomingMediaFrame = null
             }
             acceptToEmit?.let { acc ->
                 callSignals.emit(CallSignalEvent.RemoteAccept(acc.callId, acc.fromMemberId))
             }
-            offerToEmit?.let { offer ->
+            offersToEmit.forEach { offer ->
                 callSignals.emit(
                     CallSignalEvent.RemoteOffer(offer.callId, offer.fromMemberId, offer.sdp, offer.mediaType)
                 )
@@ -279,6 +314,11 @@ internal class MemberCallCoordinator(
                     CallSignalEvent.RemoteIce(ice.callId, ice.fromMemberId, ice.candidateJson)
                 )
             }
+            mediaToEmit?.let { media ->
+                callSignals.emit(
+                    CallSignalEvent.RemoteMediaFrame(media.callId, media.fromMemberId, media.kind, media.payload)
+                )
+            }
         }
     }
 
@@ -288,9 +328,10 @@ internal class MemberCallCoordinator(
         synchronized(callSignalLock) {
             readyOneToOneCallId = null
             pendingIncomingAccept = null
-            pendingIncomingOffer = null
+            pendingIncomingOffers.clear()
             pendingIncomingAnswer = null
             pendingIncomingIce.clear()
+            pendingIncomingMediaFrame = null
         }
         if (cur != null) {
             scope.launch {
@@ -496,8 +537,10 @@ internal class MemberCallCoordinator(
         synchronized(callSignalLock) {
             readyOneToOneCallId = null
             pendingIncomingAccept = null
-            pendingIncomingOffer = null
+            pendingIncomingOffers.clear()
+            pendingIncomingAnswer = null
             pendingIncomingIce.clear()
+            pendingIncomingMediaFrame = null
             videoRoomStageReady = false
             pendingVideoRoomSignals.clear()
         }

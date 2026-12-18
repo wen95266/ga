@@ -76,6 +76,7 @@ fun WebRtcCallOverlay(
     var pageLoaded by remember(call.callId) { mutableStateOf(false) }
     var stagePrepared by remember(call.callId) { mutableStateOf(false) }
     var stageNotified by remember(call.callId) { mutableStateOf(false) }
+    var collectorAttached by remember(call.callId) { mutableStateOf(false) }
     var callerOfferStarted by remember(call.callId) { mutableStateOf(false) }
     var callStatusText by remember(call.callId) { mutableStateOf<String?>(null) }
     var mediaError by remember(call.callId) { mutableStateOf<String?>(null) }
@@ -109,7 +110,7 @@ fun WebRtcCallOverlay(
         flushPendingJs(wv)
     }
 
-    LaunchedEffect(call.callId, call.accepted, pageLoaded) {
+    LaunchedEffect(call.callId, call.accepted, pageLoaded, collectorAttached) {
         if (call.accepted) {
             if (!stagePrepared) {
                 stagePrepared = true
@@ -120,7 +121,7 @@ fun WebRtcCallOverlay(
                     dispatchJs("window.hearthNotifyCalleeReady($mediaQuoted);")
                 }
             }
-            if (pageLoaded && !stageNotified) {
+            if (pageLoaded && collectorAttached && !stageNotified) {
                 stageNotified = true
                 yield()
                 onCallStageReady(call.callId)
@@ -129,6 +130,7 @@ fun WebRtcCallOverlay(
     }
 
     LaunchedEffect(signalEvents, call.callId) {
+        collectorAttached = true
         signalEvents.collect { evt ->
             when (evt) {
                 is CallSignalEvent.RemoteAccept -> if (evt.callId == call.callId) {
@@ -213,7 +215,7 @@ fun WebRtcCallOverlay(
                 factory = { ctx ->
                     WebView(ctx).apply {
                         setBackgroundColor(android.graphics.Color.parseColor("#090D16"))
-                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        setLayerType(View.LAYER_TYPE_NONE, null)
                         settings.javaScriptEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.domStorageEnabled = true
